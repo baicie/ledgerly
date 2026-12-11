@@ -27,6 +27,7 @@
 | [020](./020-two-level-categories.md) | 用 Account 自引用表达两级收支分类 | Accepted |
 | [021](./021-client-side-ai-insights.md) | 客户端 BYOK 调用模型生成消费总结 | Accepted |
 | [022](./022-client-i18n.md) | 客户端 gen-l10n，默认中文 | Accepted |
+| [023](./023-client-side-ai-ledger-modification.md) | 客户端 AI 生成修改计划并经确认写入账本 | Accepted |
 
 ## 后端（ADR-BE）
 

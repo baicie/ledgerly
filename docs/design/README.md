@@ -15,6 +15,7 @@
 | [0.0.3-user-configurable-api.md](./0.0.3-user-configurable-api.md) | 0.0.3 用户配置 API 地址 |
 | [0.0.4-optional-api-local-mode.md](./0.0.4-optional-api-local-mode.md) | 0.0.4 可选 API 与纯本地模式 |
 | [ai-spend-insights.md](./ai-spend-insights.md) | 客户端 BYOK 消费总结（DeepSeek / OpenCode） |
+| [ai-ledger-modification.md](./ai-ledger-modification.md) | AI 修改账本数据（计划、确认、并发校验与同步） |
 | [client-i18n.md](./client-i18n.md) | 客户端国际化（默认中文） |
 | [local-daily-tools.md](./local-daily-tools.md) | 搜索、应用锁、本地预算/周期/导入/附件 |
 | [daily-tools-0.0.16.md](./daily-tools-0.0.16.md) | 导入/周期/预算/附件打磨、生物识别、minSdk 24 |
