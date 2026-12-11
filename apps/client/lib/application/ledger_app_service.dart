@@ -44,7 +44,8 @@ class LedgerAppService {
         _asDomain(accounts.firstWhere((a) => a.id == expenseAccountId));
     final funding =
         _asDomain(accounts.firstWhere((a) => a.id == fundingAccountId));
-    final mutationId = _resolveMutationId(source: source, clientEventId: clientEventId);
+    final mutationId =
+        _resolveMutationId(source: source, clientEventId: clientEventId);
     final tx = factory.expense(
       id: domain.TransactionId(_repo.newId()),
       bookId: bookId,
@@ -81,7 +82,8 @@ class LedgerAppService {
         _asDomain(accounts.firstWhere((a) => a.id == incomeAccountId));
     final deposit =
         _asDomain(accounts.firstWhere((a) => a.id == depositAccountId));
-    final mutationId = _resolveMutationId(source: source, clientEventId: clientEventId);
+    final mutationId =
+        _resolveMutationId(source: source, clientEventId: clientEventId);
     final tx = factory.income(
       id: domain.TransactionId(_repo.newId()),
       bookId: bookId,
@@ -226,6 +228,119 @@ class LedgerAppService {
       baseVersion: version,
       mutationId: _repo.newId(),
     );
+  }
+
+  Future<void> updateTransactionFromAi({
+    required EditableTransaction current,
+    required EditableTransaction next,
+  }) {
+    return updateTransactionsFromAi([
+      AiResolvedTransactionUpdate(current: current, next: next),
+    ]);
+  }
+
+  Future<void> updateTransactionsFromAi(
+    List<AiResolvedTransactionUpdate> updates,
+  ) async {
+    if (updates.isEmpty) return;
+    final accounts = await _repo.listAccounts(bookId.value);
+    final accountsById = {for (final account in accounts) account.id: account};
+    final domainUpdates = <DomainTransactionUpdate>[];
+    for (final update in updates) {
+      final current = update.current;
+      final next = update.next;
+      if (current.id != next.id ||
+          current.bookId != bookId.value ||
+          next.bookId != bookId.value) {
+        throw StaleTransactionException('交易不属于当前账本。');
+      }
+      if (current.kind != next.kind) {
+        throw StateError('AI 修改暂不支持改变交易类型。');
+      }
+      if (next.amountMinor <= BigInt.zero) {
+        throw StateError('金额必须大于 0。');
+      }
+      final tx = _buildAiTransaction(next, accountsById, current);
+      domainUpdates.add(
+        DomainTransactionUpdate(
+          transaction: tx,
+          baseVersion: current.version,
+          mutationId: _repo.newId(),
+        ),
+      );
+    }
+    await _repo.applyDomainTransactionBatch(domainUpdates);
+  }
+
+  Future<void> deleteTransactionFromAi({
+    required String transactionId,
+    required int baseVersion,
+  }) {
+    return _repo.softDeleteTransaction(
+      transactionId,
+      bookId.value,
+      expectedVersion: baseVersion,
+      mutationId: _repo.newId(),
+    );
+  }
+
+  domain.LedgerTransaction _buildAiTransaction(
+    EditableTransaction next,
+    Map<String, Account> accountsById,
+    EditableTransaction current,
+  ) {
+    Account requireAccount(String? id) {
+      final account = id == null ? null : accountsById[id];
+      if (account == null) {
+        throw StateError('交易引用的账户不存在。');
+      }
+      return account;
+    }
+
+    final amount = domain.Money(
+      minorUnits: next.amountMinor,
+      currency: domain.CurrencyCode.cny,
+    );
+    switch (next.kind) {
+      case TransactionSummaryKind.expense:
+        return factory.expense(
+          id: domain.TransactionId(next.id),
+          bookId: bookId,
+          occurredAt: next.occurredAt.toUtc(),
+          expenseAccount: _asDomain(requireAccount(next.categoryAccountId)),
+          fundingAccount: _asDomain(requireAccount(next.accountId)),
+          amount: amount,
+          description: next.description,
+          source: current.source,
+          sourceEventFingerprint: current.sourceEventFingerprint,
+        );
+      case TransactionSummaryKind.income:
+        return factory.income(
+          id: domain.TransactionId(next.id),
+          bookId: bookId,
+          occurredAt: next.occurredAt.toUtc(),
+          incomeAccount: _asDomain(requireAccount(next.categoryAccountId)),
+          depositAccount: _asDomain(requireAccount(next.accountId)),
+          amount: amount,
+          description: next.description,
+          source: current.source,
+          sourceEventFingerprint: current.sourceEventFingerprint,
+        );
+      case TransactionSummaryKind.transfer:
+        return factory.transfer(
+          id: domain.TransactionId(next.id),
+          bookId: bookId,
+          occurredAt: next.occurredAt.toUtc(),
+          from: _asDomain(requireAccount(next.accountId)),
+          to: _asDomain(requireAccount(next.toAccountId)),
+          amount: amount,
+          description: next.description,
+          source: current.source,
+          sourceEventFingerprint: current.sourceEventFingerprint,
+        );
+      case TransactionSummaryKind.adjustment:
+        throw StateError('AI 修改暂不支持 adjustment。');
+    }
   }
 
   Future<void> deleteTransaction(String txId) {
@@ -457,7 +572,8 @@ class LedgerAppService {
     try {
       if (direction == 'income') {
         await createIncome(
-          incomeAccountId: incomeAccountId ?? accountKeyOtherIncome(bookId.value),
+          incomeAccountId:
+              incomeAccountId ?? accountKeyOtherIncome(bookId.value),
           depositAccountId: funding,
           amountMinor: amountMinor,
           description: description,
@@ -514,4 +630,14 @@ class CategoryValidationException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class AiResolvedTransactionUpdate {
+  const AiResolvedTransactionUpdate({
+    required this.current,
+    required this.next,
+  });
+
+  final EditableTransaction current;
+  final EditableTransaction next;
 }

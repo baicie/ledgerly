@@ -5,10 +5,12 @@ import 'package:go_router/go_router.dart';
 import '../../ai/ai_models.dart';
 import '../../ai/chat/chat_controller.dart';
 import '../../ai/chat/chat_models.dart';
+import '../../ai/chat/chat_tool_registry.dart';
 import '../../l10n/l10n.dart';
 import '../ai_providers.dart';
 import '../design/ledgerly_theme.dart';
 import '../quick_entry.dart';
+import '../widgets/ai_action_plan_card.dart';
 
 class AiChatPage extends ConsumerStatefulWidget {
   const AiChatPage({
@@ -322,6 +324,8 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
                   onOpenDraft: (draft) => _openDraft(draft),
                   onOpenTransactions: _showTransactions,
                   onOpenAction: _showAction,
+                  onRegeneratePlan: _prefillRegeneratePlan,
+                  onChooseCandidate: _chooseCandidate,
                 ),
         );
       },
@@ -401,6 +405,35 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
 
   Future<void> _openDraft(AiTransactionDraft draft) async {
     await openQuickEntry(context, draft: draft);
+  }
+
+  void _prefillRegeneratePlan() {
+    _input.text = '请根据最新账本重新生成刚才的修改计划';
+    _focus.requestFocus();
+  }
+
+  Future<void> _chooseCandidate(ChatTransactionRef candidate) async {
+    final reference = candidate.reference;
+    final conversation = _controller.conversation;
+    if (reference == null || conversation == null) {
+      _showMessage(l10nOf(context).aiActionCandidateExpired);
+      return;
+    }
+    try {
+      ref
+          .read(chatToolRegistryProvider)
+          .authorizeCandidate(reference, conversationId: conversation.id);
+    } on ChatToolException catch (error) {
+      if (mounted) _showMessage(error.message);
+      return;
+    }
+    await _sendPrompt('使用 $reference 继续刚才的修改请求');
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   Future<void> _showTransactions(List<ChatTransactionRef> transactions) async {
@@ -1057,6 +1090,8 @@ class _AssistantMessage extends StatelessWidget {
     required this.onOpenDraft,
     required this.onOpenTransactions,
     required this.onOpenAction,
+    required this.onRegeneratePlan,
+    required this.onChooseCandidate,
   });
 
   final ChatMessage message;
@@ -1064,10 +1099,16 @@ class _AssistantMessage extends StatelessWidget {
   final ValueChanged<AiTransactionDraft> onOpenDraft;
   final ValueChanged<List<ChatTransactionRef>> onOpenTransactions;
   final ValueChanged<ChatAction> onOpenAction;
+  final VoidCallback onRegeneratePlan;
+  final ValueChanged<ChatTransactionRef> onChooseCandidate;
 
   @override
   Widget build(BuildContext context) {
     final structured = message.structured;
+    final visibleSources = [
+      for (final source in structured.sources)
+        if (!source.tool.startsWith('prepare_transaction_')) source,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1116,11 +1157,29 @@ class _AssistantMessage extends StatelessWidget {
               label: Text(l10n.aiChatViewTransactions),
             ),
           ),
-        if (structured.sources.isNotEmpty)
+        if (structured.actionPlanId != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 32, top: 12),
+            child: AiActionPlanCard(
+              planId: structured.actionPlanId!,
+              onRegenerate: onRegeneratePlan,
+            ),
+          ),
+        if (structured.ambiguousCandidates.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 32, top: 12),
+            child: _AmbiguousCandidatesCard(
+              candidates: structured.ambiguousCandidates,
+              l10n: l10n,
+              onOpen: onOpenTransactions,
+              onChoose: onChooseCandidate,
+            ),
+          ),
+        if (visibleSources.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(left: 32, top: 12),
             child: _SourcesPanel(
-              sources: structured.sources,
+              sources: visibleSources,
               l10n: l10n,
               onOpenTransactions: onOpenTransactions,
             ),
@@ -1140,6 +1199,103 @@ class _AssistantMessage extends StatelessWidget {
           ),
       ],
     );
+  }
+}
+
+class _AmbiguousCandidatesCard extends StatelessWidget {
+  const _AmbiguousCandidatesCard({
+    required this.candidates,
+    required this.l10n,
+    required this.onOpen,
+    required this.onChoose,
+  });
+
+  final List<ChatTransactionRef> candidates;
+  final AppLocalizations l10n;
+  final ValueChanged<List<ChatTransactionRef>> onOpen;
+  final ValueChanged<ChatTransactionRef> onChoose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('ai-ambiguous-candidates'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: LedgerlyColors.actionSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: LedgerlyColors.warning),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.help_outline,
+                size: 18,
+                color: LedgerlyColors.warning,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  l10n.aiActionAmbiguousTitle,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            l10n.aiActionAmbiguousBody,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          for (var index = 0; index < candidates.length; index++)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${index + 1}. ${_candidateLine(candidates[index])}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  if (candidates[index].reference != null)
+                    TextButton(
+                      key: Key(
+                        'ai-choose-candidate-${candidates[index].reference}',
+                      ),
+                      onPressed: () => onChoose(candidates[index]),
+                      child: Text(l10n.aiActionChooseCandidate),
+                    ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => onOpen(candidates),
+              icon: const Icon(Icons.list_alt, size: 17),
+              label: Text(l10n.aiChatViewTransactions),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _candidateLine(ChatTransactionRef candidate) {
+    final local = candidate.occurredAt.toLocal();
+    return [
+      l10n.fullDateLabel(local.year, local.month, local.day),
+      candidate.description?.trim().isNotEmpty == true
+          ? candidate.description!.trim()
+          : (candidate.categoryName ?? l10n.uncategorized),
+      '¥${candidate.amount}',
+      if (candidate.accountName != null) candidate.accountName!,
+    ].join(' · ');
   }
 }
 

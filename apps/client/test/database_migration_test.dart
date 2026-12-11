@@ -359,7 +359,13 @@ void main() {
       tables.map((row) => row.read<String>('name')),
       containsAll(['ai_conversations', 'ai_messages']),
     );
-    expect(indexes, hasLength(2));
+    expect(
+      indexes.map((row) => row.read<String>('name')),
+      containsAll([
+        'idx_ai_conversations_book_updated',
+        'idx_ai_messages_conversation_created',
+      ]),
+    );
     expect(
       messageColumns.map((row) => row.read<String>('name')),
       containsAll([
@@ -369,6 +375,44 @@ void main() {
         'structured_json',
         'prompt_tokens',
         'completion_tokens',
+      ]),
+    );
+  });
+
+  test('v14 migration creates local-only AI action plans', () async {
+    final underlying = sqlite3.openInMemory();
+    underlying.execute('PRAGMA user_version = 13;');
+    final db = AppDatabase.forTesting(NativeDatabase.opened(underlying));
+    addTearDown(db.close);
+
+    final tables = await db
+        .customSelect(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='ai_action_plans'",
+        )
+        .get();
+    final indexes = await db
+        .customSelect(
+          "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_ai_action_plans_%'",
+        )
+        .get();
+    final columns =
+        await db.customSelect("PRAGMA table_info('ai_action_plans')").get();
+
+    expect(tables, isNotEmpty);
+    expect(indexes, hasLength(2));
+    expect(
+      columns.map((row) => row.read<String>('name')),
+      containsAll([
+        'conversation_id',
+        'book_id',
+        'action_type',
+        'status',
+        'revision',
+        'plan_json',
+        'base_snapshot_json',
+        'execution_id',
+        'expires_at',
+        'applied_at',
       ]),
     );
   });

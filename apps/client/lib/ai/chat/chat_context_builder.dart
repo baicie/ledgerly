@@ -49,15 +49,40 @@ class ChatContextBuilder {
     final selected =
         visible.length <= 8 ? visible : visible.sublist(visible.length - 8);
     return [
-      for (final message in selected)
-        {
-          'role': message.role.name,
-          'content': _truncate(
-            message.content.trim(),
-            message.role == ChatMessageRole.user ? 500 : 1200,
-          ),
-        },
+      for (final message in selected) _messagePayload(message),
     ];
+  }
+
+  Map<String, Object?> _messagePayload(ChatMessage message) {
+    final payload = <String, Object?>{
+      'role': message.role.name,
+      'content': _truncate(
+        message.content.trim(),
+        message.role == ChatMessageRole.user ? 500 : 1200,
+      ),
+    };
+    if (message.role == ChatMessageRole.assistant) {
+      final candidates = message.structured.ambiguousCandidates;
+      if (candidates.isNotEmpty) {
+        payload['ambiguous_candidates'] = [
+          for (final candidate in candidates.take(20))
+            {
+              if (candidate.reference != null) 'reference': candidate.reference,
+              'date': _dateOnly(candidate.occurredAt),
+              'description': _truncate(
+                candidate.description?.trim() ?? '',
+                80,
+              ),
+              'amount': candidate.amount,
+              if (candidate.categoryName != null)
+                'category': candidate.categoryName,
+              if (candidate.accountName != null)
+                'account': candidate.accountName,
+            },
+        ];
+      }
+    }
+    return payload;
   }
 
   static String _dateOnly(DateTime value) {

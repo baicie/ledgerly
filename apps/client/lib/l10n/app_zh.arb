@@ -1957,7 +1957,7 @@
   "aiChatDraftTitle": "AI 记账草稿",
   "aiChatDraftConfirm": "去确认并记账",
   "aiChatDraftPending": "尚未写入账本，确认后会走正常记账与同步流程",
-  "aiChatPrivacy": "对话只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本或设备 ID。",
+  "aiChatPrivacy": "对话和修改计划只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本、交易或设备 ID。",
   "aiChatNoConversations": "还没有历史对话",
   "aiChatFailed": "对话失败：{error}",
   "@aiChatFailed": {
@@ -1978,5 +1978,82 @@
   "aiChatDraftCategory": "分类",
   "aiChatDraftAccount": "账户",
   "aiChatActiveFilter": "正在按 AI 筛选流水",
-  "aiChatClearFilter": "清除筛选"
+  "aiChatClearFilter": "清除筛选",
+  "aiActionPlanTitle": "修改计划",
+  "aiActionPlanMissing": "修改计划不存在或已失效。",
+  "aiActionPlanExpiresAt": "有效期至 {date} {time}",
+  "@aiActionPlanExpiresAt": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "aiActionPlanLocalOnly": "计划只保存在本机，不会同步。",
+  "aiActionPlanExecuting": "执行中…",
+  "aiActionPlanRegenerate": "重新生成",
+  "aiActionPlanDeleteHint": "确认后只会执行本地软删除，并进入现有同步队列。",
+  "aiActionPlanTarget": "目标 {index}/{total}：{title}",
+  "@aiActionPlanTarget": {
+    "placeholders": {
+      "index": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "aiActionPlanConfirmDelete": "确认删除",
+  "aiActionPlanConfirmBatch": "确认修改 {count} 笔",
+  "@aiActionPlanConfirmBatch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiActionPlanConfirmUpdate": "确认修改",
+  "aiActionPlanLargeBatchTitle": "确认批量修改",
+  "aiActionPlanLargeBatchBody": "本次将修改 {count} 笔交易。任意一笔数据发生变化时，整批操作都会停止。",
+  "@aiActionPlanLargeBatchBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiActionStatusPrepared": "已准备",
+  "aiActionStatusAwaitingConfirmation": "待确认",
+  "aiActionStatusExecuting": "执行中",
+  "aiActionStatusApplied": "已完成",
+  "aiActionStatusCancelled": "已取消",
+  "aiActionStatusStale": "数据已变化",
+  "aiActionStatusFailed": "执行失败",
+  "aiActionStatusExpired": "已过期",
+  "aiActionFieldAmount": "金额",
+  "aiActionFieldDescription": "描述",
+  "aiActionFieldToAccount": "转入账户",
+  "aiActionAmbiguousTitle": "找到多笔符合条件的交易",
+  "aiActionAmbiguousBody": "请补充日期、金额或备注后重试。多笔目标不会自动执行修改。",
+  "aiActionChooseCandidate": "选择",
+  "aiActionCandidateExpired": "候选交易已失效，请重新查询。",
+  "aiActionPlanRemoveTarget": "移除此笔",
+  "askAiToModify": "让 AI 修改",
+  "aiModifyTransactionPrompt": "我想修改这笔交易：{date}，{description}，¥{amount}，分类：{category}，账户：{account}。",
+  "@aiModifyTransactionPrompt": {
+    "placeholders": {
+      "date": {"type": "String"},
+      "description": {"type": "String"},
+      "amount": {"type": "String"},
+      "category": {"type": "String"},
+      "account": {"type": "String"}
+    }
+  }
 }

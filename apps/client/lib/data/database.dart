@@ -32,7 +32,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 13;
+  int get schemaVersion => 14;
 
   static const aiInsightsTableDdl = '''
 CREATE TABLE IF NOT EXISTS ai_insights (
@@ -145,6 +145,33 @@ CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation_created
   ON ai_messages(conversation_id, created_at ASC);
 ''';
 
+  static const aiActionPlansTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_action_plans (
+  id TEXT NOT NULL PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  book_id TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL,
+  plan_json TEXT NOT NULL,
+  base_snapshot_json TEXT NOT NULL,
+  error_message TEXT,
+  execution_id TEXT,
+  execution_started_at INTEGER,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  applied_at INTEGER
+);
+''';
+
+  static const aiActionPlanIndexesDdl = '''
+CREATE INDEX IF NOT EXISTS idx_ai_action_plans_book_created
+  ON ai_action_plans(book_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_action_plans_conversation
+  ON ai_action_plans(conversation_id, created_at DESC);
+''';
+
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
@@ -156,6 +183,8 @@ CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation_created
           await customStatement(aiConversationsTableDdl);
           await customStatement(aiMessagesTableDdl);
           await customStatement(aiChatIndexesDdl);
+          await customStatement(aiActionPlansTableDdl);
+          await customStatement(aiActionPlanIndexesDdl);
         },
         onUpgrade: (m, from, to) async {
           if (from < 2) {
@@ -224,6 +253,10 @@ CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation_created
             await customStatement(aiConversationsTableDdl);
             await customStatement(aiMessagesTableDdl);
             await customStatement(aiChatIndexesDdl);
+          }
+          if (from < 14) {
+            await customStatement(aiActionPlansTableDdl);
+            await customStatement(aiActionPlanIndexesDdl);
           }
         },
       );

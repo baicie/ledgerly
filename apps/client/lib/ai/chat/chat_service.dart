@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../ai_models.dart';
 import '../chat_client.dart';
+import 'action_plan.dart';
 import 'chat_context_builder.dart';
 import 'chat_models.dart';
 import 'chat_parser.dart';
@@ -72,6 +73,8 @@ class ChatService {
     final toolNames = <String>[];
     AiTransactionDraft? draft;
     ChatAction? action;
+    AiActionPlan? actionPlan;
+    final ambiguousCandidates = <ChatTransactionRef>[];
     var toolRounds = 0;
 
     try {
@@ -101,6 +104,8 @@ class ChatService {
             sources: _dedupeSources(sources),
             draft: draft,
             action: action,
+            actionPlanId: actionPlan?.id,
+            ambiguousCandidates: _dedupeTransactionRefs(ambiguousCandidates),
             toolNames: toolNames.toSet().toList(growable: false),
           );
           final assistantMessage = await _chats.appendMessage(
@@ -139,11 +144,14 @@ class ChatService {
           execution = await _tools.execute(
             toolRequest.tool,
             toolRequest.arguments,
+            conversationId: conversation.id,
           );
           observations.add(execution.observation);
           sources.addAll(execution.sources);
           draft = execution.draft ?? draft;
           action = execution.action ?? action;
+          actionPlan = execution.actionPlan ?? actionPlan;
+          ambiguousCandidates.addAll(execution.ambiguousCandidates);
         } catch (error) {
           final failure = <String, Object?>{
             'error': error is ChatToolException
@@ -195,6 +203,16 @@ class ChatService {
           '${source.tool}|${source.title}|${source.conditions.entries.map((e) => '${e.key}=${e.value}').join('&')}',
         ))
           source,
+    ];
+  }
+
+  List<ChatTransactionRef> _dedupeTransactionRefs(
+    List<ChatTransactionRef> refs,
+  ) {
+    final seen = <String>{};
+    return [
+      for (final ref in refs)
+        if (seen.add(ref.id)) ref,
     ];
   }
 

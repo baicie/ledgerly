@@ -35,6 +35,7 @@ class FeedTransactionList extends StatelessWidget {
     this.emptyTitle,
     this.emptyMessage,
     this.onAttach,
+    this.onAskAi,
   });
 
   final List<TransactionSummary> transactions;
@@ -49,6 +50,7 @@ class FeedTransactionList extends StatelessWidget {
   final String? emptyTitle;
   final String? emptyMessage;
   final ValueChanged<TransactionSummary>? onAttach;
+  final ValueChanged<TransactionSummary>? onAskAi;
 
   @override
   Widget build(BuildContext context) {
@@ -180,6 +182,9 @@ class FeedTransactionList extends StatelessWidget {
                     onAttach: onAttach == null
                         ? null
                         : () => onAttach!(items[itemIndex]),
+                    onAskAi: onAskAi == null
+                        ? null
+                        : () => onAskAi!(items[itemIndex]),
                   ),
                 ],
               ],
@@ -210,12 +215,14 @@ class _TransactionTile extends StatelessWidget {
     required this.onTap,
     required this.onDelete,
     this.onAttach,
+    this.onAskAi,
   });
 
   final TransactionSummary transaction;
   final VoidCallback? onTap;
   final VoidCallback onDelete;
   final VoidCallback? onAttach;
+  final VoidCallback? onAskAi;
 
   @override
   Widget build(BuildContext context) {
@@ -237,7 +244,8 @@ class _TransactionTile extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           LedgerlyIconBadge(
-            icon: ledgerIconFor(transaction.categoryName, kind: transaction.kind),
+            icon:
+                ledgerIconFor(transaction.categoryName, kind: transaction.kind),
             color: color,
           ),
           if (transaction.isAutoLedger)
@@ -290,6 +298,13 @@ class _TransactionTile extends StatelessWidget {
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
+          if (onAskAi != null)
+            IconButton(
+              tooltip: l10n.askAiToModify,
+              onPressed: onAskAi,
+              icon: const Icon(Icons.auto_awesome, size: 19),
+              color: LedgerlyColors.brand,
+            ),
           if (onAttach != null)
             IconButton(
               tooltip: l10n.addAttachment,

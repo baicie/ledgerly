@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Variable;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledgerly_client/ai/chat/chat_models.dart';
@@ -72,6 +73,20 @@ void main() {
         role: ChatMessageRole.user,
         content: conversation.title,
       );
+      await db.customStatement(
+        '''
+INSERT INTO ai_action_plans (
+  id, conversation_id, book_id, action_type, status, summary, plan_json,
+  base_snapshot_json, created_at, expires_at
+) VALUES (?, ?, ?, 'update_transaction', 'awaitingConfirmation', 'test',
+          '{}', '[]', 0, 1)
+''',
+        [
+          'plan-${conversation.id}',
+          conversation.id,
+          conversation.bookId,
+        ],
+      );
     }
 
     await repository.deleteConversation(
@@ -79,11 +94,14 @@ void main() {
       bookId: 'book-a',
     );
     expect(await repository.messages(first.id), isEmpty);
+    expect(await _planCount(db, first.id), 0);
     expect(await repository.listConversations('book-a'), hasLength(1));
 
     await repository.clearBook('book-a');
     expect(await repository.listConversations('book-a'), isEmpty);
     expect(await repository.messages(second.id), isEmpty);
+    expect(await _planCount(db, second.id), 0);
+    expect(await _planCount(db, other.id), 1);
     expect(await repository.listConversations('book-b'), hasLength(1));
     expect(await repository.messages(other.id), hasLength(1));
   });
@@ -102,4 +120,15 @@ void main() {
     final pending = await db.select(db.pendingMutations).get();
     expect(pending, isEmpty);
   });
+}
+
+Future<int> _planCount(AppDatabase db, String conversationId) async {
+  final row = await db.customSelect(
+    'SELECT COUNT(*) AS count FROM ai_action_plans WHERE conversation_id = ?',
+    variables: [
+      Variable<String>(conversationId),
+    ],
+    readsFrom: {},
+  ).getSingle();
+  return row.read<int>('count');
 }

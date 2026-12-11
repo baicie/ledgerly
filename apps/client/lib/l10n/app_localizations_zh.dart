@@ -2980,7 +2980,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get aiChatDraftPending => '尚未写入账本，确认后会走正常记账与同步流程';
 
   @override
-  String get aiChatPrivacy => '对话只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本或设备 ID。';
+  String get aiChatPrivacy =>
+      '对话和修改计划只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本、交易或设备 ID。';
 
   @override
   String get aiChatNoConversations => '还没有历史对话';
@@ -3025,4 +3026,108 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get aiChatClearFilter => '清除筛选';
+
+  @override
+  String get aiActionPlanTitle => '修改计划';
+
+  @override
+  String get aiActionPlanMissing => '修改计划不存在或已失效。';
+
+  @override
+  String aiActionPlanExpiresAt(String date, String time) {
+    return '有效期至 $date $time';
+  }
+
+  @override
+  String get aiActionPlanLocalOnly => '计划只保存在本机，不会同步。';
+
+  @override
+  String get aiActionPlanExecuting => '执行中…';
+
+  @override
+  String get aiActionPlanRegenerate => '重新生成';
+
+  @override
+  String get aiActionPlanDeleteHint => '确认后只会执行本地软删除，并进入现有同步队列。';
+
+  @override
+  String aiActionPlanTarget(int index, int total, String title) {
+    return '目标 $index/$total：$title';
+  }
+
+  @override
+  String get aiActionPlanConfirmDelete => '确认删除';
+
+  @override
+  String aiActionPlanConfirmBatch(int count) {
+    return '确认修改 $count 笔';
+  }
+
+  @override
+  String get aiActionPlanConfirmUpdate => '确认修改';
+
+  @override
+  String get aiActionPlanLargeBatchTitle => '确认批量修改';
+
+  @override
+  String aiActionPlanLargeBatchBody(int count) {
+    return '本次将修改 $count 笔交易。任意一笔数据发生变化时，整批操作都会停止。';
+  }
+
+  @override
+  String get aiActionStatusPrepared => '已准备';
+
+  @override
+  String get aiActionStatusAwaitingConfirmation => '待确认';
+
+  @override
+  String get aiActionStatusExecuting => '执行中';
+
+  @override
+  String get aiActionStatusApplied => '已完成';
+
+  @override
+  String get aiActionStatusCancelled => '已取消';
+
+  @override
+  String get aiActionStatusStale => '数据已变化';
+
+  @override
+  String get aiActionStatusFailed => '执行失败';
+
+  @override
+  String get aiActionStatusExpired => '已过期';
+
+  @override
+  String get aiActionFieldAmount => '金额';
+
+  @override
+  String get aiActionFieldDescription => '描述';
+
+  @override
+  String get aiActionFieldToAccount => '转入账户';
+
+  @override
+  String get aiActionAmbiguousTitle => '找到多笔符合条件的交易';
+
+  @override
+  String get aiActionAmbiguousBody => '请补充日期、金额或备注后重试。多笔目标不会自动执行修改。';
+
+  @override
+  String get aiActionChooseCandidate => '选择';
+
+  @override
+  String get aiActionCandidateExpired => '候选交易已失效，请重新查询。';
+
+  @override
+  String get aiActionPlanRemoveTarget => '移除此笔';
+
+  @override
+  String get askAiToModify => '让 AI 修改';
+
+  @override
+  String aiModifyTransactionPrompt(String date, String description,
+      String amount, String category, String account) {
+    return '我想修改这笔交易：$date，$description，¥$amount，分类：$category，账户：$account。';
+  }
 }

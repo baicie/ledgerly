@@ -3134,7 +3134,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiChatPrivacy =>
-      'Chats stay on this device. Only your question, period, amounts, categories, and truncated notes are sent to the model—never ledger or device IDs.';
+      'Chats and change plans stay on this device. Only your question, period, amounts, categories, and truncated notes are sent to the model—never ledger, transaction, or device IDs.';
 
   @override
   String get aiChatNoConversations => 'No chats yet';
@@ -3179,4 +3179,113 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiChatClearFilter => 'Clear filter';
+
+  @override
+  String get aiActionPlanTitle => 'Change plan';
+
+  @override
+  String get aiActionPlanMissing =>
+      'This change plan is missing or no longer available.';
+
+  @override
+  String aiActionPlanExpiresAt(String date, String time) {
+    return 'Valid until $date $time';
+  }
+
+  @override
+  String get aiActionPlanLocalOnly =>
+      'The plan stays on this device and is never synced.';
+
+  @override
+  String get aiActionPlanExecuting => 'Applying…';
+
+  @override
+  String get aiActionPlanRegenerate => 'Regenerate';
+
+  @override
+  String get aiActionPlanDeleteHint =>
+      'Confirming applies the normal local soft delete and queues the existing sync mutation.';
+
+  @override
+  String aiActionPlanTarget(int index, int total, String title) {
+    return 'Target $index/$total: $title';
+  }
+
+  @override
+  String get aiActionPlanConfirmDelete => 'Delete';
+
+  @override
+  String aiActionPlanConfirmBatch(int count) {
+    return 'Change $count';
+  }
+
+  @override
+  String get aiActionPlanConfirmUpdate => 'Apply change';
+
+  @override
+  String get aiActionPlanLargeBatchTitle => 'Confirm batch change';
+
+  @override
+  String aiActionPlanLargeBatchBody(int count) {
+    return 'This will change $count transactions. If any target changes after this preview, the whole batch stops.';
+  }
+
+  @override
+  String get aiActionStatusPrepared => 'Prepared';
+
+  @override
+  String get aiActionStatusAwaitingConfirmation => 'Awaiting confirmation';
+
+  @override
+  String get aiActionStatusExecuting => 'Applying';
+
+  @override
+  String get aiActionStatusApplied => 'Applied';
+
+  @override
+  String get aiActionStatusCancelled => 'Cancelled';
+
+  @override
+  String get aiActionStatusStale => 'Data changed';
+
+  @override
+  String get aiActionStatusFailed => 'Failed';
+
+  @override
+  String get aiActionStatusExpired => 'Expired';
+
+  @override
+  String get aiActionFieldAmount => 'Amount';
+
+  @override
+  String get aiActionFieldDescription => 'Description';
+
+  @override
+  String get aiActionFieldToAccount => 'To account';
+
+  @override
+  String get aiActionAmbiguousTitle => 'More than one transaction matched';
+
+  @override
+  String get aiActionAmbiguousBody =>
+      'Add a date, amount, or note and try again. Multiple targets are never modified automatically.';
+
+  @override
+  String get aiActionChooseCandidate => 'Choose';
+
+  @override
+  String get aiActionCandidateExpired =>
+      'These candidates have expired. Search again.';
+
+  @override
+  String get aiActionPlanRemoveTarget => 'Remove';
+
+  @override
+  String get askAiToModify => 'Ask AI to edit';
+
+  @override
+  String aiModifyTransactionPrompt(String date, String description,
+      String amount, String category, String account) {
+    return 'I want to edit this transaction: $date, $description, ¥$amount, category: $category, account: $account.';
+  }
 }

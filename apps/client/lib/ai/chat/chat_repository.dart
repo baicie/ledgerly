@@ -182,6 +182,10 @@ WHERE id = ? AND book_id = ?
       ).getSingleOrNull();
       if (owned == null) return;
       await _db.customStatement(
+        'DELETE FROM ai_action_plans WHERE conversation_id = ?',
+        [conversationId],
+      );
+      await _db.customStatement(
         'DELETE FROM ai_messages WHERE conversation_id = ?',
         [conversationId],
       );
@@ -194,6 +198,13 @@ WHERE id = ? AND book_id = ?
 
   Future<void> clearBook(String bookId) async {
     await _db.transaction(() async {
+      await _db.customStatement(
+        '''
+DELETE FROM ai_action_plans
+WHERE book_id = ?
+''',
+        [bookId],
+      );
       await _db.customStatement(
         '''
 DELETE FROM ai_messages

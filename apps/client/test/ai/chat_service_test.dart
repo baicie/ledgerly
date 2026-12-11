@@ -1,6 +1,8 @@
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledgerly_client/ai/ai_models.dart';
+import 'package:ledgerly_client/ai/chat/action_plan.dart';
+import 'package:ledgerly_client/ai/chat/action_plan_store.dart';
 import 'package:ledgerly_client/ai/chat/chat_models.dart';
 import 'package:ledgerly_client/ai/chat/chat_repository.dart';
 import 'package:ledgerly_client/ai/chat/chat_service.dart';
@@ -18,6 +20,7 @@ void main() {
   late LedgerRepository ledger;
   late LedgerAppService app;
   late ChatRepository chats;
+  late AiActionPlanStore plans;
   late FakeAiChatClient client;
   late ChatService service;
 
@@ -34,6 +37,7 @@ void main() {
     ledger = LedgerRepository(db, deviceIdLoader: () async => 'chat-device');
     app = LedgerAppService(ledger);
     chats = ChatRepository(db);
+    plans = AiActionPlanStore(db, clock: () => clock);
     client = FakeAiChatClient();
     service = ChatService(
       chatRepository: chats,
@@ -43,6 +47,7 @@ void main() {
         budgetRepository: LocalBudgetRepository(db),
         recurringRepository: LocalRecurringRepository(db),
         bookId: defaultBookId,
+        planStore: plans,
         clock: () => clock,
       ),
       clock: () => clock,
@@ -159,6 +164,50 @@ void main() {
       throwsA(isA<ChatException>()),
     );
     expect(client.requests, isEmpty);
+  });
+
+  test('prepare tool returns a local action plan without writing the ledger',
+      () async {
+    await app.createExpense(
+      expenseAccountId: accountKeyFood(defaultBookId),
+      fundingAccountId: accountKeyCash(defaultBookId),
+      amountMinor: BigInt.from(3800),
+      description: '午餐',
+      occurredAt: DateTime(2026, 12, 10, 12).toUtc(),
+    );
+    final pendingBefore = await ledger.listPending(defaultBookId);
+    client.completeHandler = (request) async {
+      if (client.requests.length == 1) {
+        return const AiChatResult(
+          text: '''
+{"type":"tool_request","tool":"prepare_transaction_update","arguments":{"selector":{"from":"2026-12-10","to":"2026-12-10","keyword":"午餐"},"patch":{"amountYuan":"42.00"}}}
+''',
+        );
+      }
+      return const AiChatResult(
+        text: '{"type":"final","message":"已生成修改预览，请确认后执行。"}',
+      );
+    };
+
+    final result = await service.sendMessage(
+      bookId: defaultBookId,
+      text: '把昨天 38 元午餐改成 42 元',
+      settings: settings,
+    );
+
+    expect(result.structured.actionPlanId, isNotNull);
+    final plan = await plans.get(
+      result.structured.actionPlanId!,
+      bookId: defaultBookId,
+    );
+    expect(plan, isNotNull);
+    expect(plan!.status, AiActionPlanStatus.awaitingConfirmation);
+    expect(await ledger.listPending(defaultBookId),
+        hasLength(pendingBefore.length));
+    expect(
+      (await ledger.watchSummariesSync(defaultBookId)).single.amountMinor,
+      BigInt.from(3800),
+    );
   });
 
   test('keeps a recoverable local conversation when the model call fails',

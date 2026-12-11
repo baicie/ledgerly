@@ -1972,7 +1972,7 @@
   "aiChatDraftTitle": "AI transaction draft",
   "aiChatDraftConfirm": "Review and save",
   "aiChatDraftPending": "Not written yet. Confirming uses the normal transaction and sync flow.",
-  "aiChatPrivacy": "Chats stay on this device. Only your question, period, amounts, categories, and truncated notes are sent to the model—never ledger or device IDs.",
+  "aiChatPrivacy": "Chats and change plans stay on this device. Only your question, period, amounts, categories, and truncated notes are sent to the model—never ledger, transaction, or device IDs.",
   "aiChatNoConversations": "No chats yet",
   "aiChatFailed": "Chat failed: {error}",
   "@aiChatFailed": {
@@ -1993,5 +1993,82 @@
   "aiChatDraftCategory": "Category",
   "aiChatDraftAccount": "Account",
   "aiChatActiveFilter": "Showing transactions filtered by AI",
-  "aiChatClearFilter": "Clear filter"
+  "aiChatClearFilter": "Clear filter",
+  "aiActionPlanTitle": "Change plan",
+  "aiActionPlanMissing": "This change plan is missing or no longer available.",
+  "aiActionPlanExpiresAt": "Valid until {date} {time}",
+  "@aiActionPlanExpiresAt": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "aiActionPlanLocalOnly": "The plan stays on this device and is never synced.",
+  "aiActionPlanExecuting": "Applying…",
+  "aiActionPlanRegenerate": "Regenerate",
+  "aiActionPlanDeleteHint": "Confirming applies the normal local soft delete and queues the existing sync mutation.",
+  "aiActionPlanTarget": "Target {index}/{total}: {title}",
+  "@aiActionPlanTarget": {
+    "placeholders": {
+      "index": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "aiActionPlanConfirmDelete": "Delete",
+  "aiActionPlanConfirmBatch": "Change {count}",
+  "@aiActionPlanConfirmBatch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiActionPlanConfirmUpdate": "Apply change",
+  "aiActionPlanLargeBatchTitle": "Confirm batch change",
+  "aiActionPlanLargeBatchBody": "This will change {count} transactions. If any target changes after this preview, the whole batch stops.",
+  "@aiActionPlanLargeBatchBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiActionStatusPrepared": "Prepared",
+  "aiActionStatusAwaitingConfirmation": "Awaiting confirmation",
+  "aiActionStatusExecuting": "Applying",
+  "aiActionStatusApplied": "Applied",
+  "aiActionStatusCancelled": "Cancelled",
+  "aiActionStatusStale": "Data changed",
+  "aiActionStatusFailed": "Failed",
+  "aiActionStatusExpired": "Expired",
+  "aiActionFieldAmount": "Amount",
+  "aiActionFieldDescription": "Description",
+  "aiActionFieldToAccount": "To account",
+  "aiActionAmbiguousTitle": "More than one transaction matched",
+  "aiActionAmbiguousBody": "Add a date, amount, or note and try again. Multiple targets are never modified automatically.",
+  "aiActionChooseCandidate": "Choose",
+  "aiActionCandidateExpired": "These candidates have expired. Search again.",
+  "aiActionPlanRemoveTarget": "Remove",
+  "askAiToModify": "Ask AI to edit",
+  "aiModifyTransactionPrompt": "I want to edit this transaction: {date}, {description}, ¥{amount}, category: {category}, account: {account}.",
+  "@aiModifyTransactionPrompt": {
+    "placeholders": {
+      "date": {"type": "String"},
+      "description": {"type": "String"},
+      "amount": {"type": "String"},
+      "category": {"type": "String"},
+      "account": {"type": "String"}
+    }
+  }
 }

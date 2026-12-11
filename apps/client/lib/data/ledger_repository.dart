@@ -9,6 +9,22 @@ import 'database.dart';
 
 enum ConflictResolution { useRemote, keepLocal }
 
+class DomainTransactionUpdate {
+  const DomainTransactionUpdate({
+    required this.transaction,
+    required this.baseVersion,
+    required this.mutationId,
+  });
+
+  final domain.LedgerTransaction transaction;
+  final int baseVersion;
+  final String mutationId;
+}
+
+class StaleTransactionException extends StateError {
+  StaleTransactionException(super.message);
+}
+
 typedef DeviceIdLoader = Future<String> Function();
 
 class LedgerRepository {
@@ -146,7 +162,7 @@ class LedgerRepository {
           );
     });
     return (await (_db.select(_db.books)..where((b) => b.id.equals(bookId)))
-          .getSingle());
+        .getSingle());
   }
 
   Future<void> _ensureDefaultBookAccounts(String bookId) async {
@@ -465,6 +481,42 @@ class LedgerRepository {
         .abs();
   }
 
+  bool _isCanonicalAiEditable(
+    List<TransactionEntry> entries,
+    Map<String, Account> accountsById,
+    TransactionSummaryKind kind,
+  ) {
+    if (entries.length != 2) return false;
+    final first = BigInt.parse(entries[0].amountMinor);
+    final second = BigInt.parse(entries[1].amountMinor);
+    if (first + second != BigInt.zero) return false;
+    final firstType = accountsById[entries[0].accountId]?.type;
+    final secondType = accountsById[entries[1].accountId]?.type;
+    bool isBalance(String? type) => type == 'asset' || type == 'liability';
+    return switch (kind) {
+      TransactionSummaryKind.expense => firstType == 'expense' &&
+              isBalance(secondType) &&
+              first > BigInt.zero &&
+              second < BigInt.zero ||
+          secondType == 'expense' &&
+              isBalance(firstType) &&
+              second > BigInt.zero &&
+              first < BigInt.zero,
+      TransactionSummaryKind.income => firstType == 'income' &&
+              isBalance(secondType) &&
+              first < BigInt.zero &&
+              second > BigInt.zero ||
+          secondType == 'income' &&
+              isBalance(firstType) &&
+              second < BigInt.zero &&
+              first > BigInt.zero,
+      TransactionSummaryKind.transfer => isBalance(firstType) &&
+          isBalance(secondType) &&
+          first.sign != second.sign,
+      TransactionSummaryKind.adjustment => false,
+    };
+  }
+
   String? _joinedAccountNames(
     List<TransactionEntry> entries,
     Map<String, Account> accountsById,
@@ -491,6 +543,53 @@ class LedgerRepository {
     return (_db.select(_db.transactions)..where((t) => t.bookId.equals(bookId)))
         .watch()
         .asyncMap((_) => watchSummariesSync(bookId));
+  }
+
+  Future<EditableTransaction?> getEditableTransaction({
+    required String bookId,
+    required String transactionId,
+    bool includeDeleted = false,
+  }) async {
+    final tx = await (_db.select(_db.transactions)
+          ..where(
+            (table) =>
+                table.id.equals(transactionId) & table.bookId.equals(bookId),
+          ))
+        .getSingleOrNull();
+    if (tx == null || (!includeDeleted && tx.deletedAt != null)) return null;
+
+    final accounts = await listAccounts(bookId);
+    final accountsById = {for (final account in accounts) account.id: account};
+    final entries = await (_db.select(_db.transactionEntries)
+          ..where((entry) => entry.transactionId.equals(transactionId)))
+        .get();
+    final details = _summarizeTransaction(entries, accountsById);
+    return EditableTransaction(
+      id: tx.id,
+      bookId: tx.bookId,
+      version: tx.version,
+      occurredAt: tx.occurredAt,
+      kind: details.kind,
+      amountMinor: details.amountMinor,
+      entryCount: entries.length,
+      isAiEditable: _isCanonicalAiEditable(
+        entries,
+        accountsById,
+        details.kind,
+      ),
+      description: tx.description,
+      categoryAccountId: details.categoryAccountId,
+      accountId: details.accountId,
+      toAccountId: details.toAccountId,
+      categoryName: details.categoryName,
+      accountName: details.accountName,
+      toAccountName: details.kind == TransactionSummaryKind.transfer
+          ? accountsById[details.toAccountId]?.name
+          : null,
+      source: tx.source,
+      sourceEventFingerprint: tx.sourceEventFingerprint,
+      deletedAt: tx.deletedAt,
+    );
   }
 
   Future<BigInt> accountBalance(String accountId) async {
@@ -579,95 +678,146 @@ class LedgerRepository {
     required int baseVersion,
     required String mutationId,
   }) async {
+    await applyDomainTransactionBatch([
+      DomainTransactionUpdate(
+        transaction: tx,
+        baseVersion: baseVersion,
+        mutationId: mutationId,
+      ),
+    ]);
+  }
+
+  Future<void> applyDomainTransactionBatch(
+    List<DomainTransactionUpdate> updates,
+  ) async {
+    if (updates.isEmpty) return;
+    final ids = updates.map((update) => update.transaction.id.value).toSet();
+    if (ids.length != updates.length) {
+      throw ArgumentError('duplicate transaction update');
+    }
     final currentDeviceId = await deviceId;
     await _db.transaction(() async {
-      final current = await (_db.select(_db.transactions)
-            ..where((t) => t.id.equals(tx.id.value)))
-          .getSingleOrNull();
-      if (current == null || current.deletedAt != null) {
-        throw StateError('transaction not found');
-      }
-      if (current.version != baseVersion) {
-        throw StateError('transaction changed; refresh before editing');
-      }
-
-      final nextVersion = current.version + 1;
-      await (_db.update(_db.transactions)
-            ..where((t) => t.id.equals(tx.id.value)))
-          .write(
-        TransactionsCompanion(
-          occurredAt: Value(tx.occurredAt),
-          description: Value(tx.description),
-          version: Value(nextVersion),
-        ),
-      );
-      await (_db.delete(_db.transactionEntries)
-            ..where((entry) => entry.transactionId.equals(tx.id.value)))
-          .go();
-      for (final entry in tx.entries) {
-        await _db.into(_db.transactionEntries).insert(
-              TransactionEntriesCompanion.insert(
-                id: entry.id.value,
-                transactionId: entry.transactionId.value,
-                accountId: entry.accountId.value,
-                amountMinor: entry.amount.minorUnits.toString(),
-                currencyCode: entry.amount.currency.value,
-                entryIndex: entry.index,
-              ),
-            );
-      }
-      final payloadJson = jsonEncode({
-        'description': tx.description,
-        'occurredAt': tx.occurredAt.toUtc().toIso8601String(),
-        'source': tx.source,
-        'entries': tx.entries
-            .map(
-              (entry) => {
-                'accountId': entry.accountId.value,
-                'amountMinor': entry.amount.minorUnits.toString(),
-                'currency': entry.amount.currency.value,
-              },
-            )
-            .toList(),
-      });
-      final pendingCreate = await (_db.select(_db.pendingMutations)
-            ..where(
-              (mutation) =>
-                  mutation.entityType.equals('transaction') &
-                  mutation.entityId.equals(tx.id.value) &
-                  mutation.operation.equals('create'),
-            ))
-          .getSingleOrNull();
-      if (pendingCreate != null) {
-        await (_db.update(_db.pendingMutations)
-              ..where((mutation) =>
-                  mutation.mutationId.equals(pendingCreate.mutationId)))
-            .write(PendingMutationsCompanion(payloadJson: Value(payloadJson)));
-      } else {
-        await _db.into(_db.pendingMutations).insert(
-              PendingMutationsCompanion.insert(
-                mutationId: mutationId,
-                bookId: tx.bookId.value,
-                deviceId: currentDeviceId,
-                entityType: 'transaction',
-                entityId: tx.id.value,
-                operation: 'update',
-                baseVersion: baseVersion,
-                payloadJson: payloadJson,
-                createdAt: DateTime.now().toUtc(),
-              ),
-            );
+      for (final update in updates) {
+        await _applyDomainTransactionUpdate(
+          update,
+          deviceId: currentDeviceId,
+        );
       }
     });
   }
 
-  Future<void> softDeleteTransaction(String txId, String bookId) async {
-    final tx = await (_db.select(_db.transactions)
-          ..where((t) => t.id.equals(txId)))
-        .getSingle();
-    final mutationId = newId();
+  Future<void> _applyDomainTransactionUpdate(
+    DomainTransactionUpdate update, {
+    required String deviceId,
+  }) async {
+    final tx = update.transaction;
+    final current = await (_db.select(_db.transactions)
+          ..where((t) => t.id.equals(tx.id.value)))
+        .getSingleOrNull();
+    if (current == null ||
+        current.deletedAt != null ||
+        current.bookId != tx.bookId.value) {
+      throw StaleTransactionException('transaction not found');
+    }
+    if (current.version != update.baseVersion) {
+      throw StaleTransactionException(
+        'transaction changed; refresh before editing',
+      );
+    }
+
+    final nextVersion = current.version + 1;
+    await (_db.update(_db.transactions)..where((t) => t.id.equals(tx.id.value)))
+        .write(
+      TransactionsCompanion(
+        occurredAt: Value(tx.occurredAt),
+        description: Value(tx.description),
+        version: Value(nextVersion),
+        source: Value(tx.source ?? current.source),
+        sourceEventFingerprint: Value(
+          tx.sourceEventFingerprint ?? current.sourceEventFingerprint,
+        ),
+      ),
+    );
+    await (_db.delete(_db.transactionEntries)
+          ..where((entry) => entry.transactionId.equals(tx.id.value)))
+        .go();
+    for (final entry in tx.entries) {
+      await _db.into(_db.transactionEntries).insert(
+            TransactionEntriesCompanion.insert(
+              id: entry.id.value,
+              transactionId: entry.transactionId.value,
+              accountId: entry.accountId.value,
+              amountMinor: entry.amount.minorUnits.toString(),
+              currencyCode: entry.amount.currency.value,
+              entryIndex: entry.index,
+            ),
+          );
+    }
+    final payloadJson = jsonEncode({
+      'description': tx.description,
+      'occurredAt': tx.occurredAt.toUtc().toIso8601String(),
+      'source': tx.source ?? current.source,
+      'sourceEventFingerprint':
+          tx.sourceEventFingerprint ?? current.sourceEventFingerprint,
+      'entries': tx.entries
+          .map(
+            (entry) => {
+              'accountId': entry.accountId.value,
+              'amountMinor': entry.amount.minorUnits.toString(),
+              'currency': entry.amount.currency.value,
+            },
+          )
+          .toList(),
+    });
+    final pendingCreate = await (_db.select(_db.pendingMutations)
+          ..where(
+            (mutation) =>
+                mutation.entityType.equals('transaction') &
+                mutation.entityId.equals(tx.id.value) &
+                mutation.operation.equals('create'),
+          ))
+        .getSingleOrNull();
+    if (pendingCreate != null) {
+      await (_db.update(_db.pendingMutations)
+            ..where((mutation) =>
+                mutation.mutationId.equals(pendingCreate.mutationId)))
+          .write(PendingMutationsCompanion(payloadJson: Value(payloadJson)));
+    } else {
+      await _db.into(_db.pendingMutations).insert(
+            PendingMutationsCompanion.insert(
+              mutationId: update.mutationId,
+              bookId: tx.bookId.value,
+              deviceId: deviceId,
+              entityType: 'transaction',
+              entityId: tx.id.value,
+              operation: 'update',
+              baseVersion: update.baseVersion,
+              payloadJson: payloadJson,
+              createdAt: DateTime.now().toUtc(),
+            ),
+          );
+    }
+  }
+
+  Future<void> softDeleteTransaction(
+    String txId,
+    String bookId, {
+    int? expectedVersion,
+    String? mutationId,
+  }) async {
     final currentDeviceId = await deviceId;
     await _db.transaction(() async {
+      final tx = await (_db.select(_db.transactions)
+            ..where((t) => t.id.equals(txId) & t.bookId.equals(bookId)))
+          .getSingleOrNull();
+      if (tx == null || tx.deletedAt != null) {
+        throw StaleTransactionException('transaction not found');
+      }
+      if (expectedVersion != null && tx.version != expectedVersion) {
+        throw StaleTransactionException(
+          'transaction changed; refresh before editing',
+        );
+      }
       await (_db.update(_db.transactions)..where((t) => t.id.equals(txId)))
           .write(
         TransactionsCompanion(
@@ -677,7 +827,7 @@ class LedgerRepository {
       );
       await _db.into(_db.pendingMutations).insert(
             PendingMutationsCompanion.insert(
-              mutationId: mutationId,
+              mutationId: mutationId ?? newId(),
               bookId: bookId,
               deviceId: currentDeviceId,
               entityType: 'transaction',
@@ -1019,6 +1169,48 @@ class TransactionSummary {
 
   /// True if this transaction came from the auto-ledger pipeline.
   bool get isAutoLedger => source == 'auto_ledger';
+}
+
+class EditableTransaction {
+  const EditableTransaction({
+    required this.id,
+    required this.bookId,
+    required this.version,
+    required this.occurredAt,
+    required this.kind,
+    required this.amountMinor,
+    required this.description,
+    this.entryCount = 2,
+    this.isAiEditable = true,
+    this.categoryAccountId,
+    this.accountId,
+    this.toAccountId,
+    this.categoryName,
+    this.accountName,
+    this.toAccountName,
+    this.source,
+    this.sourceEventFingerprint,
+    this.deletedAt,
+  });
+
+  final String id;
+  final String bookId;
+  final int version;
+  final DateTime occurredAt;
+  final TransactionSummaryKind kind;
+  final BigInt amountMinor;
+  final int entryCount;
+  final bool isAiEditable;
+  final String? description;
+  final String? categoryAccountId;
+  final String? accountId;
+  final String? toAccountId;
+  final String? categoryName;
+  final String? accountName;
+  final String? toAccountName;
+  final String? source;
+  final String? sourceEventFingerprint;
+  final DateTime? deletedAt;
 }
 
 class _TransactionDetails {

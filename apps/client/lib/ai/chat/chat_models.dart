@@ -196,6 +196,7 @@ class ChatTransactionRef {
     required this.occurredAt,
     required this.kind,
     required this.amount,
+    this.reference,
     this.description,
     this.categoryName,
     this.accountName,
@@ -207,6 +208,7 @@ class ChatTransactionRef {
   final DateTime occurredAt;
   final String kind;
   final String amount;
+  final String? reference;
   final String? description;
   final String? categoryName;
   final String? accountName;
@@ -217,6 +219,7 @@ class ChatTransactionRef {
       'occurred_at': occurredAt.toUtc().toIso8601String(),
       'kind': kind,
       'amount': amount,
+      if (reference != null) 'reference': reference,
       if (description != null) 'description': description,
       if (categoryName != null) 'category': categoryName,
       if (accountName != null) 'account': accountName,
@@ -238,6 +241,7 @@ class ChatTransactionRef {
       occurredAt: occurredAt,
       kind: kind ?? 'expense',
       amount: amount,
+      reference: map['reference']?.toString(),
       description: map['description']?.toString(),
       categoryName: map['category']?.toString(),
       accountName: map['account']?.toString(),
@@ -434,12 +438,16 @@ class ChatMessageStructured {
     this.sources = const [],
     this.draft,
     this.action,
+    this.actionPlanId,
+    this.ambiguousCandidates = const [],
     this.toolNames = const [],
   });
 
   final List<ChatSource> sources;
   final AiTransactionDraft? draft;
   final ChatAction? action;
+  final String? actionPlanId;
+  final List<ChatTransactionRef> ambiguousCandidates;
   final List<String> toolNames;
 
   Map<String, Object?> toJson() {
@@ -448,6 +456,11 @@ class ChatMessageStructured {
         'sources': [for (final source in sources) source.toJson()],
       if (draft != null) 'draft': draft!.toJson(),
       if (action != null) 'action': action!.toJson(),
+      if (actionPlanId != null) 'action_plan_id': actionPlanId,
+      if (ambiguousCandidates.isNotEmpty)
+        'ambiguous_candidates': [
+          for (final candidate in ambiguousCandidates) candidate.toJson(),
+        ],
       if (toolNames.isNotEmpty) 'tools': toolNames,
     };
   }
@@ -475,6 +488,13 @@ class ChatMessageStructured {
       ],
       draft: AiTransactionDraft.tryParse(map['draft']),
       action: ChatAction.tryParse(map['action']),
+      actionPlanId: map['action_plan_id']?.toString(),
+      ambiguousCandidates: [
+        if (map['ambiguous_candidates'] is List)
+          for (final candidate in map['ambiguous_candidates'] as List)
+            if (ChatTransactionRef.tryParse(candidate) case final parsed?)
+              parsed,
+      ],
       toolNames: [
         if (map['tools'] is List)
           for (final tool in map['tools'] as List)

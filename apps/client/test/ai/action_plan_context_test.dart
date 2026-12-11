@@ -1,0 +1,45 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ledgerly_client/ai/chat/chat_context_builder.dart';
+import 'package:ledgerly_client/ai/chat/chat_models.dart';
+
+void main() {
+  test('ambiguous candidate references survive into the next prompt safely',
+      () {
+    final message = ChatMessage(
+      id: 'message-1',
+      conversationId: 'conversation-1',
+      role: ChatMessageRole.assistant,
+      content: '找到 2 笔交易，请选择。',
+      structuredJson: jsonEncode(
+        ChatMessageStructured(
+          ambiguousCandidates: [
+            ChatTransactionRef(
+              id: 'secret-local-id',
+              occurredAt: DateTime.utc(2026, 12, 10, 12),
+              kind: 'expense',
+              amount: '38.00',
+              reference: 'candidate-1',
+              description: '午餐',
+              categoryName: '餐饮',
+              accountName: '现金',
+            ),
+          ],
+        ).toJson(),
+      ),
+      createdAt: DateTime.utc(2026, 12, 11),
+    );
+
+    final prompt = ChatContextBuilder(
+      clock: () => DateTime(2026, 12, 11, 10),
+    ).buildUserPrompt(
+      question: '改第一笔',
+      history: [message],
+    );
+
+    expect(prompt, contains('candidate-1'));
+    expect(prompt, contains('午餐'));
+    expect(prompt, isNot(contains('secret-local-id')));
+  });
+}

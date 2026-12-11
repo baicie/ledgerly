@@ -16,6 +16,7 @@ import '../providers.dart';
 import '../widgets/ai_insight_card.dart';
 import '../widgets/feed_transaction_list.dart';
 import '../widgets/ledgerly_book_switcher.dart';
+import '../widgets/ledgerly_finance.dart';
 import '../widgets/ledgerly_layout.dart';
 import '../widgets/ledgerly_summary_card.dart';
 import 'attachments_page.dart';
@@ -227,6 +228,11 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                     ref: ref,
                     transaction: transaction,
                   ),
+                  onAskAi: (transaction) => _openChat(
+                    context,
+                    month,
+                    initialPrompt: _aiModifyPrompt(l10n, transaction),
+                  ),
                 );
               },
               loading: () => const _FeedLoading(),
@@ -267,7 +273,11 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     );
   }
 
-  void _openChat(BuildContext context, DateTime month) {
+  void _openChat(
+    BuildContext context,
+    DateTime month, {
+    String? initialPrompt,
+  }) {
     final l10n = l10nOf(context);
     openAiChat(
       context,
@@ -277,6 +287,26 @@ class _FeedPageState extends ConsumerState<FeedPage> {
         periodEnd: DateTime(month.year, month.month + 1, 0),
         periodLabel: l10n.monthPickerLabel(month.year, month.month),
       ),
+      initialPrompt: initialPrompt,
+    );
+  }
+
+  String _aiModifyPrompt(
+    AppLocalizations l10n,
+    TransactionSummary transaction,
+  ) {
+    final local = transaction.occurredAt.toLocal();
+    final description = transaction.description?.trim() ?? '';
+    return l10n.aiModifyTransactionPrompt(
+      l10n.fullDateLabel(local.year, local.month, local.day),
+      description.isNotEmpty
+          ? (description.length <= 80
+              ? description
+              : '${description.substring(0, 80)}…')
+          : localizedLedgerName(l10n, transaction.categoryName),
+      formatDisplayMinor(transaction.amountMinor),
+      localizedLedgerName(l10n, transaction.categoryName),
+      localizedLedgerName(l10n, transaction.accountName),
     );
   }
 

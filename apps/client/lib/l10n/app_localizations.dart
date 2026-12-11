@@ -5444,7 +5444,7 @@ abstract class AppLocalizations {
   /// No description provided for @aiChatPrivacy.
   ///
   /// In zh, this message translates to:
-  /// **'对话只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本或设备 ID。'**
+  /// **'对话和修改计划只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本、交易或设备 ID。'**
   String get aiChatPrivacy;
 
   /// No description provided for @aiChatNoConversations.
@@ -5530,6 +5530,193 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'清除筛选'**
   String get aiChatClearFilter;
+
+  /// No description provided for @aiActionPlanTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'修改计划'**
+  String get aiActionPlanTitle;
+
+  /// No description provided for @aiActionPlanMissing.
+  ///
+  /// In zh, this message translates to:
+  /// **'修改计划不存在或已失效。'**
+  String get aiActionPlanMissing;
+
+  /// No description provided for @aiActionPlanExpiresAt.
+  ///
+  /// In zh, this message translates to:
+  /// **'有效期至 {date} {time}'**
+  String aiActionPlanExpiresAt(String date, String time);
+
+  /// No description provided for @aiActionPlanLocalOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'计划只保存在本机，不会同步。'**
+  String get aiActionPlanLocalOnly;
+
+  /// No description provided for @aiActionPlanExecuting.
+  ///
+  /// In zh, this message translates to:
+  /// **'执行中…'**
+  String get aiActionPlanExecuting;
+
+  /// No description provided for @aiActionPlanRegenerate.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新生成'**
+  String get aiActionPlanRegenerate;
+
+  /// No description provided for @aiActionPlanDeleteHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认后只会执行本地软删除，并进入现有同步队列。'**
+  String get aiActionPlanDeleteHint;
+
+  /// No description provided for @aiActionPlanTarget.
+  ///
+  /// In zh, this message translates to:
+  /// **'目标 {index}/{total}：{title}'**
+  String aiActionPlanTarget(int index, int total, String title);
+
+  /// No description provided for @aiActionPlanConfirmDelete.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认删除'**
+  String get aiActionPlanConfirmDelete;
+
+  /// No description provided for @aiActionPlanConfirmBatch.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认修改 {count} 笔'**
+  String aiActionPlanConfirmBatch(int count);
+
+  /// No description provided for @aiActionPlanConfirmUpdate.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认修改'**
+  String get aiActionPlanConfirmUpdate;
+
+  /// No description provided for @aiActionPlanLargeBatchTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认批量修改'**
+  String get aiActionPlanLargeBatchTitle;
+
+  /// No description provided for @aiActionPlanLargeBatchBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'本次将修改 {count} 笔交易。任意一笔数据发生变化时，整批操作都会停止。'**
+  String aiActionPlanLargeBatchBody(int count);
+
+  /// No description provided for @aiActionStatusPrepared.
+  ///
+  /// In zh, this message translates to:
+  /// **'已准备'**
+  String get aiActionStatusPrepared;
+
+  /// No description provided for @aiActionStatusAwaitingConfirmation.
+  ///
+  /// In zh, this message translates to:
+  /// **'待确认'**
+  String get aiActionStatusAwaitingConfirmation;
+
+  /// No description provided for @aiActionStatusExecuting.
+  ///
+  /// In zh, this message translates to:
+  /// **'执行中'**
+  String get aiActionStatusExecuting;
+
+  /// No description provided for @aiActionStatusApplied.
+  ///
+  /// In zh, this message translates to:
+  /// **'已完成'**
+  String get aiActionStatusApplied;
+
+  /// No description provided for @aiActionStatusCancelled.
+  ///
+  /// In zh, this message translates to:
+  /// **'已取消'**
+  String get aiActionStatusCancelled;
+
+  /// No description provided for @aiActionStatusStale.
+  ///
+  /// In zh, this message translates to:
+  /// **'数据已变化'**
+  String get aiActionStatusStale;
+
+  /// No description provided for @aiActionStatusFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'执行失败'**
+  String get aiActionStatusFailed;
+
+  /// No description provided for @aiActionStatusExpired.
+  ///
+  /// In zh, this message translates to:
+  /// **'已过期'**
+  String get aiActionStatusExpired;
+
+  /// No description provided for @aiActionFieldAmount.
+  ///
+  /// In zh, this message translates to:
+  /// **'金额'**
+  String get aiActionFieldAmount;
+
+  /// No description provided for @aiActionFieldDescription.
+  ///
+  /// In zh, this message translates to:
+  /// **'描述'**
+  String get aiActionFieldDescription;
+
+  /// No description provided for @aiActionFieldToAccount.
+  ///
+  /// In zh, this message translates to:
+  /// **'转入账户'**
+  String get aiActionFieldToAccount;
+
+  /// No description provided for @aiActionAmbiguousTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到多笔符合条件的交易'**
+  String get aiActionAmbiguousTitle;
+
+  /// No description provided for @aiActionAmbiguousBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'请补充日期、金额或备注后重试。多笔目标不会自动执行修改。'**
+  String get aiActionAmbiguousBody;
+
+  /// No description provided for @aiActionChooseCandidate.
+  ///
+  /// In zh, this message translates to:
+  /// **'选择'**
+  String get aiActionChooseCandidate;
+
+  /// No description provided for @aiActionCandidateExpired.
+  ///
+  /// In zh, this message translates to:
+  /// **'候选交易已失效，请重新查询。'**
+  String get aiActionCandidateExpired;
+
+  /// No description provided for @aiActionPlanRemoveTarget.
+  ///
+  /// In zh, this message translates to:
+  /// **'移除此笔'**
+  String get aiActionPlanRemoveTarget;
+
+  /// No description provided for @askAiToModify.
+  ///
+  /// In zh, this message translates to:
+  /// **'让 AI 修改'**
+  String get askAiToModify;
+
+  /// No description provided for @aiModifyTransactionPrompt.
+  ///
+  /// In zh, this message translates to:
+  /// **'我想修改这笔交易：{date}，{description}，¥{amount}，分类：{category}，账户：{account}。'**
+  String aiModifyTransactionPrompt(String date, String description,
+      String amount, String category, String account);
 }
 
 class _AppLocalizationsDelegate

@@ -70,7 +70,7 @@ void main() {
 
     expect(find.text('继续分析这份报表'), findsWidgets);
     expect(find.text('具体是哪几笔支出'), findsWidgets);
-    expect(find.textContaining('不含账本或设备 ID'), findsWidgets);
+    expect(find.textContaining('不含账本、交易或设备 ID'), findsWidgets);
     expect(find.textContaining('报表上下文'), findsWidgets);
     expect(tester.takeException(), isNull);
   });

@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/legacy.dart';
 import '../ai/ai_models.dart';
 import '../ai/ai_settings_store.dart';
 import '../ai/chat_client.dart';
+import '../ai/chat/action_executor.dart';
+import '../ai/chat/action_plan.dart';
+import '../ai/chat/action_plan_store.dart';
 import '../ai/chat/chat_controller.dart';
 import '../ai/chat/chat_repository.dart';
 import '../ai/chat/chat_service.dart';
@@ -36,12 +39,17 @@ final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   return ChatRepository(ref.watch(databaseProvider));
 });
 
+final aiActionPlanStoreProvider = Provider<AiActionPlanStore>((ref) {
+  return AiActionPlanStore(ref.watch(databaseProvider));
+});
+
 final chatToolRegistryProvider = Provider<ChatToolRegistry>((ref) {
   return ChatToolRegistry(
     ledgerRepository: ref.watch(ledgerRepositoryProvider),
     budgetRepository: ref.watch(localBudgetRepositoryProvider),
     recurringRepository: ref.watch(localRecurringRepositoryProvider),
     bookId: ref.watch(selectedBookIdProvider),
+    planStore: ref.watch(aiActionPlanStoreProvider),
   );
 });
 
@@ -59,6 +67,25 @@ final chatControllerProvider = ChangeNotifierProvider<ChatController>((ref) {
     chatService: ref.watch(chatServiceProvider),
     bookId: ref.watch(selectedBookIdProvider),
   );
+});
+
+final aiActionExecutorProvider = Provider<AiActionExecutor>((ref) {
+  return AiActionExecutor(
+    database: ref.watch(databaseProvider),
+    ledgerRepository: ref.watch(ledgerRepositoryProvider),
+    ledgerAppService: ref.watch(ledgerAppServiceProvider),
+    planStore: ref.watch(aiActionPlanStoreProvider),
+    bookId: ref.watch(selectedBookIdProvider),
+  );
+});
+
+final aiActionPlanProvider =
+    FutureProvider.family<AiActionPlan?, String>((ref, planId) async {
+  final bookId = ref.watch(selectedBookIdProvider);
+  final store = ref.watch(aiActionPlanStoreProvider);
+  await store.deleteOldPlans(bookId: bookId);
+  await store.recoverInterruptedExecutions(bookId: bookId);
+  return store.get(planId, bookId: bookId);
 });
 
 final insightRepositoryProvider = Provider<InsightRepository>((ref) {

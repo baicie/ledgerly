@@ -3,6 +3,9 @@ import '../../data/ledger_repository.dart';
 import '../../data/local_budget_repository.dart';
 import '../../data/local_recurring_repository.dart';
 import '../../domain/default_categories.dart';
+import 'package:uuid/uuid.dart';
+import 'action_plan.dart';
+import 'action_plan_store.dart';
 import 'chat_models.dart';
 
 class ChatToolExecution {
@@ -11,12 +14,16 @@ class ChatToolExecution {
     this.sources = const [],
     this.draft,
     this.action,
+    this.actionPlan,
+    this.ambiguousCandidates = const [],
   });
 
   final ChatToolObservation observation;
   final List<ChatSource> sources;
   final AiTransactionDraft? draft;
   final ChatAction? action;
+  final AiActionPlan? actionPlan;
+  final List<ChatTransactionRef> ambiguousCandidates;
 }
 
 class ChatToolException implements Exception {
@@ -34,6 +41,7 @@ class ChatToolRegistry {
     required LocalBudgetRepository budgetRepository,
     required LocalRecurringRepository recurringRepository,
     required this.bookId,
+    this.planStore,
     DateTime Function()? clock,
   })  : _ledger = ledgerRepository,
         _budgets = budgetRepository,
@@ -44,7 +52,9 @@ class ChatToolRegistry {
   final LocalBudgetRepository _budgets;
   final LocalRecurringRepository _recurring;
   final String bookId;
+  final AiActionPlanStore? planStore;
   final DateTime Function() _clock;
+  final Map<String, _CandidateCacheEntry> _candidateCache = {};
 
   static const supportedTools = {
     'get_period_summary',
@@ -54,12 +64,27 @@ class ChatToolRegistry {
     'list_recurring_rules',
     'draft_transaction',
     'open_transactions',
+    'prepare_transaction_update',
+    'prepare_transaction_delete',
   };
+
+  void authorizeCandidate(
+    String reference, {
+    required String conversationId,
+  }) {
+    _purgeCandidateCache();
+    final entry = _candidateCache[reference];
+    if (entry == null || entry.conversationId != conversationId) {
+      throw const ChatToolException('候选交易已失效，请重新查询。');
+    }
+    entry.userSelected = true;
+  }
 
   Future<ChatToolExecution> execute(
     String tool,
-    Map<String, dynamic> arguments,
-  ) async {
+    Map<String, dynamic> arguments, {
+    String? conversationId,
+  }) async {
     if (!supportedTools.contains(tool)) {
       throw ChatToolException('不支持的工具：$tool');
     }
@@ -79,6 +104,10 @@ class ChatToolRegistry {
         return _draftTransaction(arguments);
       case 'open_transactions':
         return _openTransactions(arguments);
+      case 'prepare_transaction_update':
+        return _prepareTransactionUpdate(arguments, conversationId);
+      case 'prepare_transaction_delete':
+        return _prepareTransactionDelete(arguments, conversationId);
     }
     throw ChatToolException('不支持的工具：$tool');
   }
@@ -538,6 +567,581 @@ class ChatToolRegistry {
     );
   }
 
+  Future<ChatToolExecution> _prepareTransactionUpdate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final rawPatch = _mapArg(arguments['patch'], 'patch');
+    final targets = await _findEditableTargets(
+      selector,
+      conversationId: conversation,
+    );
+    if (targets.isEmpty) {
+      throw const ChatToolException(
+        '没有找到符合条件的交易，请补充日期、金额、备注、分类或账户。',
+      );
+    }
+
+    final accounts = await _ledger.listAccounts(bookId);
+    if (targets.length > 1) {
+      final categoryOnly =
+          rawPatch.length == 1 && rawPatch.containsKey('categoryName');
+      final kinds = targets.map((target) => target.kind).toSet();
+      if (!categoryOnly ||
+          kinds.length != 1 ||
+          kinds.single == TransactionSummaryKind.transfer ||
+          kinds.single == TransactionSummaryKind.adjustment) {
+        return _ambiguousExecution(
+          tool: 'prepare_transaction_update',
+          arguments: arguments,
+          targets: targets,
+          conversationId: conversation,
+          message: '找到多笔符合条件的交易，请补充日期、备注或金额后再试。',
+        );
+      }
+      final patch = await _resolvePatch(
+        target: targets.first,
+        rawPatch: rawPatch,
+        accounts: accounts,
+      );
+      final categoryName = patch.categoryName.value;
+      if (categoryName == null) {
+        throw const ChatToolException('没有找到目标分类。');
+      }
+      final changedTargets = [
+        for (final target in targets)
+          if (_hasEffectiveChange(target, patch)) target,
+      ];
+      if (changedTargets.isEmpty) {
+        throw const ChatToolException('修改内容与当前交易相同。');
+      }
+      final plan = await store.createBatchCategoryPlan(
+        conversationId: conversation,
+        bookId: bookId,
+        targets: changedTargets,
+        patch: patch,
+        categoryName: categoryName,
+      );
+      return _planExecution(
+        tool: 'prepare_transaction_update',
+        arguments: arguments,
+        plan: plan,
+        targets: changedTargets,
+      );
+    }
+
+    final target = targets.single;
+    final patch = await _resolvePatch(
+      target: target,
+      rawPatch: rawPatch,
+      accounts: accounts,
+    );
+    if (patch.isEmpty) {
+      throw const ChatToolException('没有可执行的修改字段。');
+    }
+    if (!_hasEffectiveChange(target, patch)) {
+      throw const ChatToolException('修改内容与当前交易相同。');
+    }
+    final plan = await store.createUpdatePlan(
+      conversationId: conversation,
+      bookId: bookId,
+      target: target,
+      patch: patch,
+    );
+    return _planExecution(
+      tool: 'prepare_transaction_update',
+      arguments: arguments,
+      plan: plan,
+      targets: targets,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareTransactionDelete(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final targets = await _findEditableTargets(
+      selector,
+      conversationId: conversation,
+    );
+    if (targets.isEmpty) {
+      throw const ChatToolException(
+        '没有找到符合条件的交易，请补充日期、金额、备注、分类或账户。',
+      );
+    }
+    if (targets.length > 1) {
+      return _ambiguousExecution(
+        tool: 'prepare_transaction_delete',
+        arguments: arguments,
+        targets: targets,
+        conversationId: conversation,
+        message: '找到多笔符合条件的交易，请补充定位条件后重试；删除不会自动批量执行。',
+      );
+    }
+    final plan = await store.createDeletePlan(
+      conversationId: conversation,
+      bookId: bookId,
+      target: targets.single,
+    );
+    return _planExecution(
+      tool: 'prepare_transaction_delete',
+      arguments: arguments,
+      plan: plan,
+      targets: targets,
+    );
+  }
+
+  ChatToolExecution _planExecution({
+    required String tool,
+    required Map<String, dynamic> arguments,
+    required AiActionPlan plan,
+    required List<EditableTransaction> targets,
+  }) {
+    return ChatToolExecution(
+      observation: ChatToolObservation(
+        tool: tool,
+        arguments: arguments,
+        result: plan.toModelJson(),
+      ),
+      actionPlan: plan,
+      sources: [
+        ChatSource(
+          tool: tool,
+          title: '修改预览',
+          facts: [
+            ChatFact(label: '目标', value: '${plan.targetCount} 笔'),
+            ChatFact(
+              label: '有效期',
+              value: _dateOnly(plan.expiresAt.toLocal()),
+            ),
+          ],
+          transactions: [
+            for (final target in targets) _editableRef(target),
+          ],
+        ),
+      ],
+    );
+  }
+
+  ChatToolExecution _ambiguousExecution({
+    required String tool,
+    required Map<String, dynamic> arguments,
+    required List<EditableTransaction> targets,
+    required String conversationId,
+    required String message,
+  }) {
+    _purgeCandidateCache();
+    final limited = targets.take(20).toList();
+    final localRefs = <ChatTransactionRef>[];
+    final publicCandidates = <Map<String, Object?>>[];
+    for (final target in limited) {
+      final reference = 'candidate-${const Uuid().v4()}';
+      localRefs.add(_editableRef(target, reference: reference));
+      _candidateCache[reference] = _CandidateCacheEntry(
+        transactionId: target.id,
+        conversationId: conversationId,
+        createdAt: _clock().toUtc(),
+      );
+      publicCandidates.add({
+        'reference': reference,
+        'date': _dateOnly(target.occurredAt.toLocal()),
+        'description': _truncate(target.description, 80),
+        'amount': formatChatAmount(target.amountMinor),
+        'kind': target.kind.name,
+        if (target.categoryName != null)
+          'category': _categoryLabel(target.categoryName),
+        if (target.accountName != null)
+          'account': _accountNameLabel(target.accountName),
+      });
+    }
+    return ChatToolExecution(
+      observation: ChatToolObservation(
+        tool: tool,
+        arguments: arguments,
+        result: {
+          'status': 'ambiguous',
+          'message': message,
+          'candidate_count': targets.length,
+          'candidates': publicCandidates,
+        },
+      ),
+      ambiguousCandidates: localRefs,
+      sources: [
+        ChatSource(
+          tool: tool,
+          title: '候选交易',
+          facts: [
+            ChatFact(label: '匹配', value: '${targets.length} 笔'),
+            ChatFact(label: '展示', value: '${limited.length} 笔'),
+          ],
+          transactions: localRefs,
+        ),
+      ],
+    );
+  }
+
+  Future<List<EditableTransaction>> _findEditableTargets(
+    Map<String, dynamic> selector, {
+    required String conversationId,
+  }) async {
+    final reference = _stringArg(selector['candidateReference']) ??
+        _stringArg(selector['reference']);
+    if (reference != null) {
+      _purgeCandidateCache();
+      final cached = _candidateCache[reference];
+      if (cached == null || cached.conversationId != conversationId) {
+        throw const ChatToolException('候选交易已失效，请重新查询。');
+      }
+      if (!cached.userSelected) {
+        throw const ChatToolException('请先在对话中明确选择候选交易。');
+      }
+      cached.userSelected = false;
+      final target = await _ledger.getEditableTransaction(
+        bookId: bookId,
+        transactionId: cached.transactionId,
+      );
+      return target == null ? const [] : [target];
+    }
+
+    final range = _range(selector);
+    final accounts = await _ledger.listAccounts(bookId);
+    final amount = selector['amountYuan'] == null
+        ? null
+        : _parseRequiredYuanMinor(selector['amountYuan'].toString());
+    if (amount != null && amount <= BigInt.zero) {
+      throw const ChatToolException('筛选金额必须大于 0。');
+    }
+    final keyword = _stringArg(selector['keyword'])?.toLowerCase();
+    final category = _stringArg(selector['category']);
+    final account = _stringArg(selector['account']);
+    final kind = _parseKind(selector['kind']);
+    var summaries = await _ledger.watchSummariesSync(
+      bookId,
+      monthStart: range.startUtc,
+      monthEnd: range.endExclusiveUtc,
+    );
+    summaries = [
+      for (final transaction in summaries)
+        if (transaction.kind != TransactionSummaryKind.adjustment &&
+            transaction.entryCount == 2 &&
+            (kind == null || transaction.kind == kind) &&
+            (amount == null || transaction.amountMinor == amount) &&
+            (keyword == null || _matchesKeyword(transaction, keyword)) &&
+            (category == null ||
+                _matchesCategoryQuery(transaction, category, accounts)) &&
+            (account == null ||
+                _matchesAccountQuery(transaction, account, accounts)))
+          transaction,
+    ];
+    summaries.sort(
+      (left, right) => right.occurredAt.compareTo(left.occurredAt),
+    );
+    if (summaries.length > 50) {
+      throw const ChatToolException('匹配超过 50 笔交易，请缩小查询范围。');
+    }
+    final result = <EditableTransaction>[];
+    for (final summary in summaries) {
+      final target = await _ledger.getEditableTransaction(
+        bookId: bookId,
+        transactionId: summary.id,
+      );
+      if (target != null && target.isAiEditable) result.add(target);
+    }
+    return result;
+  }
+
+  Future<AiTransactionPatch> _resolvePatch({
+    required EditableTransaction target,
+    required Map<String, dynamic> rawPatch,
+    required List<Account> accounts,
+  }) async {
+    const allowed = {
+      'occurredAt',
+      'amountYuan',
+      'description',
+      'categoryName',
+      'accountName',
+      'fromAccountName',
+      'toAccountName',
+    };
+    final unknown =
+        rawPatch.keys.where((key) => !allowed.contains(key)).toList();
+    if (unknown.isNotEmpty) {
+      throw ChatToolException('不支持的修改字段：${unknown.join('、')}');
+    }
+
+    var occurredAt = const PatchValue<DateTime>.absent();
+    if (rawPatch.containsKey('occurredAt')) {
+      final date = _optionalDate(rawPatch['occurredAt']);
+      if (date == null) {
+        throw const ChatToolException('修改日期不合法。');
+      }
+      final current = target.occurredAt.toLocal();
+      occurredAt = PatchValue<DateTime>.present(
+        DateTime(
+          date.year,
+          date.month,
+          date.day,
+          current.hour,
+          current.minute,
+          current.second,
+          current.millisecond,
+          current.microsecond,
+        ),
+      );
+    }
+
+    var amountMinor = const PatchValue<BigInt>.absent();
+    if (rawPatch.containsKey('amountYuan')) {
+      final text = _stringArg(rawPatch['amountYuan']);
+      if (text == null) {
+        throw const ChatToolException('修改金额不能为空。');
+      }
+      final value = _parseRequiredYuanMinor(text);
+      if (value <= BigInt.zero) {
+        throw const ChatToolException('修改金额必须大于 0。');
+      }
+      amountMinor = PatchValue<BigInt>.present(value);
+    }
+
+    var description = const PatchValue<String?>.absent();
+    if (rawPatch.containsKey('description')) {
+      final value = rawPatch['description']?.toString().trim() ?? '';
+      if (value.length > 120) {
+        throw const ChatToolException('交易备注不能超过 120 个字符。');
+      }
+      description = PatchValue<String?>.present(
+        value.isEmpty ? null : value,
+      );
+    }
+
+    var categoryAccountId = const PatchValue<String>.absent();
+    var categoryName = const PatchValue<String>.absent();
+    if (rawPatch.containsKey('categoryName')) {
+      if (target.kind == TransactionSummaryKind.transfer ||
+          target.kind == TransactionSummaryKind.adjustment) {
+        throw const ChatToolException('转账或调整交易不支持修改收支分类。');
+      }
+      final name = _stringArg(rawPatch['categoryName']);
+      if (name == null) {
+        throw const ChatToolException('目标分类不能为空。');
+      }
+      final category = _matchUniqueAccount(
+        accounts.where((account) => account.type == target.kind.name),
+        name,
+        category: true,
+      );
+      if (category == null) {
+        throw ChatToolException('没有找到分类「$name」。');
+      }
+      categoryAccountId = PatchValue<String>.present(category.id);
+      categoryName = PatchValue<String>.present(_categoryLabel(category.name));
+    }
+
+    var accountId = const PatchValue<String>.absent();
+    var accountName = const PatchValue<String>.absent();
+    var toAccountId = const PatchValue<String>.absent();
+    var toAccountName = const PatchValue<String>.absent();
+    final balanceAccounts = accounts.where(
+      (account) => account.type == 'asset' || account.type == 'liability',
+    );
+    if (target.kind == TransactionSummaryKind.transfer) {
+      final fromName = _stringArg(rawPatch['fromAccountName']) ??
+          _stringArg(rawPatch['accountName']);
+      if (fromName != null) {
+        final from = _matchUniqueAccount(balanceAccounts, fromName);
+        if (from == null) {
+          throw ChatToolException('没有找到账户「$fromName」。');
+        }
+        accountId = PatchValue<String>.present(from.id);
+        accountName = PatchValue<String>.present(_accountLabel(from));
+      }
+      final toName = _stringArg(rawPatch['toAccountName']);
+      if (toName != null) {
+        final to = _matchUniqueAccount(balanceAccounts, toName);
+        if (to == null) {
+          throw ChatToolException('没有找到转入账户「$toName」。');
+        }
+        toAccountId = PatchValue<String>.present(to.id);
+        toAccountName = PatchValue<String>.present(_accountLabel(to));
+      }
+    } else {
+      if (rawPatch.containsKey('fromAccountName') ||
+          rawPatch.containsKey('toAccountName')) {
+        throw const ChatToolException('该交易不支持转入/转出账户字段。');
+      }
+      final name = _stringArg(rawPatch['accountName']);
+      if (name != null) {
+        final account = _matchUniqueAccount(balanceAccounts, name);
+        if (account == null) {
+          throw ChatToolException('没有找到账户「$name」。');
+        }
+        accountId = PatchValue<String>.present(account.id);
+        accountName = PatchValue<String>.present(_accountLabel(account));
+      }
+    }
+
+    final patch = AiTransactionPatch(
+      occurredAt: occurredAt,
+      amountMinor: amountMinor,
+      description: description,
+      categoryAccountId: categoryAccountId,
+      categoryName: categoryName,
+      accountId: accountId,
+      accountName: accountName,
+      toAccountId: toAccountId,
+      toAccountName: toAccountName,
+    );
+    if (patch.isEmpty) {
+      throw const ChatToolException('没有可执行的修改字段。');
+    }
+    if (target.kind == TransactionSummaryKind.transfer) {
+      final nextAccount =
+          patch.accountId.isPresent ? patch.accountId.value : target.accountId;
+      final nextToAccount = patch.toAccountId.isPresent
+          ? patch.toAccountId.value
+          : target.toAccountId;
+      if (nextAccount != null &&
+          nextToAccount != null &&
+          nextAccount == nextToAccount) {
+        throw const ChatToolException('转出账户和转入账户不能相同。');
+      }
+    }
+    return patch;
+  }
+
+  bool _hasEffectiveChange(
+    EditableTransaction target,
+    AiTransactionPatch patch,
+  ) {
+    final next = patch.apply(target);
+    return next.occurredAt.toUtc() != target.occurredAt.toUtc() ||
+        next.amountMinor != target.amountMinor ||
+        next.description != target.description ||
+        next.categoryAccountId != target.categoryAccountId ||
+        next.accountId != target.accountId ||
+        next.toAccountId != target.toAccountId;
+  }
+
+  bool _matchesAccountQuery(
+    TransactionSummary transaction,
+    String query,
+    List<Account> accounts,
+  ) {
+    final normalized = _normalize(query);
+    final accountsById = {for (final account in accounts) account.id: account};
+    final matched = _matchAccount(
+      accounts.where(
+        (account) => account.type == 'asset' || account.type == 'liability',
+      ),
+      query,
+    );
+    if (matched != null &&
+        (transaction.accountId == matched.id ||
+            transaction.toAccountId == matched.id)) {
+      return true;
+    }
+    final labels = [
+      _accountLabel(accountsById[transaction.accountId]),
+      _accountLabel(accountsById[transaction.toAccountId]),
+      transaction.accountName ?? '',
+    ];
+    return labels.any((label) => _normalize(label).contains(normalized));
+  }
+
+  Account? _matchUniqueAccount(
+    Iterable<Account> accounts,
+    String query, {
+    bool category = false,
+  }) {
+    final normalizedQuery = _normalize(query);
+    final exact = <Account>{};
+    for (final account in accounts) {
+      if (_normalize(account.name) == normalizedQuery ||
+          _normalize(_accountLabel(account)) == normalizedQuery ||
+          (category &&
+              _normalize(localizedDefaultCategoryName(account.name) ?? '') ==
+                  normalizedQuery)) {
+        exact.add(account);
+      }
+    }
+    if (exact.length == 1) return exact.first;
+    if (exact.length > 1) {
+      throw ChatToolException('名称「$query」匹配到多个账户，请使用完整名称。');
+    }
+    final fuzzy = <Account>{};
+    for (final account in accounts) {
+      final values = [
+        _normalize(account.name),
+        _normalize(_accountLabel(account)),
+      ];
+      if (values.any(
+        (value) =>
+            value.isNotEmpty &&
+            (value.contains(normalizedQuery) ||
+                normalizedQuery.contains(value)),
+      )) {
+        fuzzy.add(account);
+      }
+    }
+    if (fuzzy.length == 1) return fuzzy.first;
+    if (fuzzy.length > 1) {
+      throw ChatToolException('名称「$query」匹配到多个账户，请使用完整名称。');
+    }
+    return null;
+  }
+
+  AiActionPlanStore _requirePlanStore() {
+    final store = planStore;
+    if (store == null) {
+      throw const ChatToolException('修改计划存储尚未配置。');
+    }
+    return store;
+  }
+
+  String _requireConversationId(String? value) {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      throw const ChatToolException('修改计划缺少本地会话。');
+    }
+    return trimmed;
+  }
+
+  Map<String, dynamic> _mapArg(Object? raw, String name) {
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    throw ChatToolException('$name 必须是 JSON 对象。');
+  }
+
+  void _purgeCandidateCache() {
+    final cutoff = _clock().toUtc().subtract(const Duration(minutes: 10));
+    _candidateCache.removeWhere(
+      (_, entry) => entry.createdAt.isBefore(cutoff),
+    );
+  }
+
+  ChatTransactionRef _editableRef(
+    EditableTransaction transaction, {
+    String? reference,
+  }) {
+    return ChatTransactionRef(
+      id: transaction.id,
+      occurredAt: transaction.occurredAt,
+      kind: transaction.kind.name,
+      amount: formatChatAmount(transaction.amountMinor),
+      reference: reference,
+      description: _truncate(transaction.description, 80),
+      categoryName: _categoryLabel(transaction.categoryName),
+      accountName: _accountNameLabel(transaction.accountName),
+    );
+  }
+
   Future<ChatToolExecution> _openTransactions(
     Map<String, dynamic> arguments,
   ) async {
@@ -634,6 +1238,9 @@ class ChatToolRegistry {
 
   String? _stringArg(Object? value) {
     final text = value?.toString().trim();
+    if (text != null && text.length > 500) {
+      throw const ChatToolException('工具参数过长。');
+    }
     return text == null || text.isEmpty ? null : text;
   }
 
@@ -918,4 +1525,17 @@ class _AmountBucket {
 class _MonthlyFlow {
   BigInt income = BigInt.zero;
   BigInt expense = BigInt.zero;
+}
+
+class _CandidateCacheEntry {
+  _CandidateCacheEntry({
+    required this.transactionId,
+    required this.conversationId,
+    required this.createdAt,
+  });
+
+  final String transactionId;
+  final String conversationId;
+  final DateTime createdAt;
+  bool userSelected = false;
 }
