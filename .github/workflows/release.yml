@@ -224,7 +224,15 @@ jobs:
           cat > /tmp/notes.md <<EOF
           ## Ledgerly ${{ github.ref_name }}
 
-          ### v0.0.22 highlights
+          ### v0.0.23 highlights
+          - Modify or delete existing transactions through AI with an explicit before/after preview and confirmation. Amount, date, description, category, funding account, and transfer accounts are resolved locally.
+          - Batch category changes show every target, allow removing individual targets before confirmation, and commit all remaining updates in one SQLite transaction.
+          - AI action plans are stored locally, expire after 10 minutes, and revalidate the current transaction version and snapshot before writing. Concurrent changes leave the plan stale instead of overwriting newer data.
+          - Confirmation, transaction mutation, and plan completion share one local transaction. Repeated confirmation, interrupted execution, and removed plans cannot duplicate or partially apply a write.
+          - Models still cannot write the ledger directly. Candidate references require an explicit in-chat user selection, model-facing text is truncated, and internal account, transaction, ledger, and sync identifiers stay local.
+          - Edit an existing feed transaction through “Ask AI to edit” without exposing its internal IDs.
+
+          ### Previous v0.0.22 highlights
           - Ask questions about the current book in AI chat: period totals, category changes, transaction searches, budgets, account balances, and recurring rules.
           - Every answer includes local data sources and can open the matching transactions. Amounts and statistics are calculated by typed local tools against the selected book.
           - Turn natural-language entries into a Quick Entry draft. The ledger is not written until the user reviews and confirms the normal transaction flow.
@@ -233,6 +241,9 @@ jobs:
           - Reuse the configured OpenAI-compatible provider and API key; the client still talks directly to the model endpoint.
 
           ### Client (cumulative)
+          - AI can prepare update and delete plans for existing transactions, with local entity resolution, version checks, target removal, expiry, stale-state handling, and idempotent confirmation.
+          - AI action plans use a local-only schema 14 migration and never enter mutation payloads, change logs, sync entities, or server requests.
+          - Confirmed AI changes reuse the existing double-entry validation, local transaction boundary, pending mutations, conflict handling, and sync flow.
           - AI chat is available from the feed, reports, and insight cards. Mobile opens a full-screen conversation; wide layouts use a right-side panel.
           - AI chat supports source citations, related transaction lists, filtered transaction navigation, local history, and per-conversation or bulk deletion.
           - Natural-language transaction drafts prefill category and account matches, but always require confirmation in Quick Entry before writing.
