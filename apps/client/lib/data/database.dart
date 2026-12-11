@@ -32,7 +32,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 12;
+  int get schemaVersion => 13;
 
   static const aiInsightsTableDdl = '''
 CREATE TABLE IF NOT EXISTS ai_insights (
@@ -113,6 +113,38 @@ CREATE TABLE IF NOT EXISTS local_attachments (
 );
 ''';
 
+  static const aiConversationsTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_conversations (
+  id TEXT NOT NULL PRIMARY KEY,
+  book_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  archived_at INTEGER
+);
+''';
+
+  static const aiMessagesTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_messages (
+  id TEXT NOT NULL PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  structured_json TEXT,
+  model TEXT,
+  prompt_tokens INTEGER,
+  completion_tokens INTEGER,
+  created_at INTEGER NOT NULL
+);
+''';
+
+  static const aiChatIndexesDdl = '''
+CREATE INDEX IF NOT EXISTS idx_ai_conversations_book_updated
+  ON ai_conversations(book_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation_created
+  ON ai_messages(conversation_id, created_at ASC);
+''';
+
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
@@ -121,6 +153,9 @@ CREATE TABLE IF NOT EXISTS local_attachments (
           await customStatement(localBudgetsTableDdl);
           await customStatement(localRecurringTableDdl);
           await customStatement(localAttachmentsTableDdl);
+          await customStatement(aiConversationsTableDdl);
+          await customStatement(aiMessagesTableDdl);
+          await customStatement(aiChatIndexesDdl);
         },
         onUpgrade: (m, from, to) async {
           if (from < 2) {
@@ -184,6 +219,11 @@ CREATE TABLE IF NOT EXISTS local_attachments (
             await customStatement(
               'ALTER TABLE local_attachments ADD COLUMN remote_part_size_bytes INTEGER',
             );
+          }
+          if (from < 13) {
+            await customStatement(aiConversationsTableDdl);
+            await customStatement(aiMessagesTableDdl);
+            await customStatement(aiChatIndexesDdl);
           }
         },
       );

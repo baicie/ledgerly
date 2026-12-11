@@ -1,8 +1,10 @@
 import 'package:go_router/go_router.dart';
 
+import '../ai/chat/chat_models.dart';
 import '../auth/auth_controller.dart';
 import '../config/api_endpoint_controller.dart';
 import '../presentation/pages/accounts_page.dart';
+import '../presentation/pages/ai_chat_page.dart';
 import '../presentation/pages/ai_settings_page.dart';
 import '../presentation/pages/app_lock_page.dart';
 import '../presentation/pages/attachments_page.dart';
@@ -121,6 +123,18 @@ GoRouter createAppRouter(
           endpointController: endpointController,
         ),
       ),
+      GoRoute(
+        path: '/ai/chat',
+        builder: (context, state) {
+          final extra = state.extra;
+          final request = extra is ChatLaunchRequest
+              ? extra
+              : ChatLaunchRequest(
+                  context: ChatPageContext.fromQuery(state.uri.queryParameters),
+                );
+          return AiChatPage(launchRequest: request);
+        },
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
           return ShellPage(navigationShell: navigationShell);
@@ -130,7 +144,13 @@ GoRouter createAppRouter(
             routes: [
               GoRoute(
                 path: '/feed',
-                builder: (context, state) => const FeedPage(),
+                builder: (context, state) => FeedPage(
+                  initialFrom: state.uri.queryParameters['from'],
+                  initialTo: state.uri.queryParameters['to'],
+                  initialCategory: state.uri.queryParameters['category'],
+                  initialKeyword: state.uri.queryParameters['keyword'],
+                  initialKind: state.uri.queryParameters['kind'],
+                ),
                 routes: [
                   GoRoute(
                     path: 'revisions/:txId',
@@ -230,8 +250,7 @@ GoRouter createAppRouter(
                     routes: [
                       GoRoute(
                         path: 'rules',
-                        builder: (context, state) =>
-                            const MerchantRulesPage(),
+                        builder: (context, state) => const MerchantRulesPage(),
                       ),
                     ],
                   ),

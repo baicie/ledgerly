@@ -1926,5 +1926,57 @@
         "type": "int"
       }
     }
-  }
+  },
+  "aiChatTitle": "AI 对话",
+  "aiChatSubtitle": "只读取当前账本，统计由本地工具计算",
+  "aiChatNewConversation": "新对话",
+  "aiChatHistory": "历史对话",
+  "aiChatDeleteConversation": "删除当前对话",
+  "aiChatClearAll": "清空全部对话",
+  "aiChatDeleteConfirmTitle": "删除当前对话？",
+  "aiChatDeleteConfirmBody": "只会删除本机上的对话和工具结果，不影响账本流水。",
+  "aiChatClearAllConfirmTitle": "清空全部对话？",
+  "aiChatClearAllConfirmBody": "只会删除本机上的 AI 对话，不影响账本、预算或同步数据。",
+  "aiChatEmptyTitle": "问问你的账本",
+  "aiChatEmptyBody": "金额和统计由本地数据计算。涉及记账时只会生成草稿，确认后才写入。",
+  "aiChatInputHint": "问支出、预算，或说“昨天午餐 38 元”",
+  "aiChatSend": "发送",
+  "aiChatThinking": "正在查询本地账本…",
+  "aiChatUnconfiguredTitle": "尚未配置模型",
+  "aiChatUnconfiguredBody": "配置模型和 API Key 后即可对话。记账、报表和同步不受影响。",
+  "aiChatOpenSettings": "去设置",
+  "aiChatQuickSummary": "总结本月支出",
+  "aiChatQuickTop": "找出金额最高的五笔支出",
+  "aiChatQuickBudget": "检查预算超支",
+  "aiChatQuickDraft": "帮我记一笔账",
+  "aiChatQuickReport": "继续分析这份报表",
+  "aiChatQuickReportTransactions": "具体是哪几笔支出",
+  "aiChatSourceTitle": "数据来源",
+  "aiChatViewTransactions": "查看相关流水",
+  "aiChatTransactionsTitle": "相关流水",
+  "aiChatDraftTitle": "AI 记账草稿",
+  "aiChatDraftConfirm": "去确认并记账",
+  "aiChatDraftPending": "尚未写入账本，确认后会走正常记账与同步流程",
+  "aiChatPrivacy": "对话只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本或设备 ID。",
+  "aiChatNoConversations": "还没有历史对话",
+  "aiChatFailed": "对话失败：{error}",
+  "@aiChatFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatDelete": "删除",
+  "aiChatAskReport": "询问这份报表",
+  "aiChatFollowUp": "继续追问",
+  "aiChatContextPeriod": "当前范围",
+  "aiChatContextReport": "报表上下文",
+  "aiChatContextInsight": "分析上下文",
+  "aiDraftQuickEntryTitle": "来自 AI 草稿，请核对后再保存",
+  "aiChatDraftAmount": "金额",
+  "aiChatDraftCategory": "分类",
+  "aiChatDraftAccount": "账户",
+  "aiChatActiveFilter": "正在按 AI 筛选流水",
+  "aiChatClearFilter": "清除筛选"
 }

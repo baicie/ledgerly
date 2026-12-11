@@ -1941,5 +1941,57 @@
         "type": "int"
       }
     }
-  }
+  },
+  "aiChatTitle": "AI chat",
+  "aiChatSubtitle": "Reads this ledger only; totals are calculated locally",
+  "aiChatNewConversation": "New chat",
+  "aiChatHistory": "Chat history",
+  "aiChatDeleteConversation": "Delete current chat",
+  "aiChatClearAll": "Clear all chats",
+  "aiChatDeleteConfirmTitle": "Delete this chat?",
+  "aiChatDeleteConfirmBody": "Only the chat and tool results on this device are deleted. Ledger entries stay untouched.",
+  "aiChatClearAllConfirmTitle": "Clear all chats?",
+  "aiChatClearAllConfirmBody": "Only AI chats on this device are deleted. Ledger, budgets, and sync data stay untouched.",
+  "aiChatEmptyTitle": "Ask your ledger",
+  "aiChatEmptyBody": "Amounts and totals come from local data. New transactions stay drafts until you confirm them.",
+  "aiChatInputHint": "Ask about spending, budgets, or say “lunch yesterday, 38”",
+  "aiChatSend": "Send",
+  "aiChatThinking": "Querying your local ledger…",
+  "aiChatUnconfiguredTitle": "Model not configured",
+  "aiChatUnconfiguredBody": "Add a model and API key to chat. Transactions, reports, and sync keep working without it.",
+  "aiChatOpenSettings": "Open settings",
+  "aiChatQuickSummary": "Summarize this month’s spending",
+  "aiChatQuickTop": "Find the five largest expenses",
+  "aiChatQuickBudget": "Check budget overruns",
+  "aiChatQuickDraft": "Draft a transaction",
+  "aiChatQuickReport": "Keep analyzing this report",
+  "aiChatQuickReportTransactions": "Which transactions are these?",
+  "aiChatSourceTitle": "Data sources",
+  "aiChatViewTransactions": "View related transactions",
+  "aiChatTransactionsTitle": "Related transactions",
+  "aiChatDraftTitle": "AI transaction draft",
+  "aiChatDraftConfirm": "Review and save",
+  "aiChatDraftPending": "Not written yet. Confirming uses the normal transaction and sync flow.",
+  "aiChatPrivacy": "Chats stay on this device. Only your question, period, amounts, categories, and truncated notes are sent to the model—never ledger or device IDs.",
+  "aiChatNoConversations": "No chats yet",
+  "aiChatFailed": "Chat failed: {error}",
+  "@aiChatFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatDelete": "Delete",
+  "aiChatAskReport": "Ask about this report",
+  "aiChatFollowUp": "Ask a follow-up",
+  "aiChatContextPeriod": "Current period",
+  "aiChatContextReport": "Report context",
+  "aiChatContextInsight": "Insight context",
+  "aiDraftQuickEntryTitle": "AI draft — review before saving",
+  "aiChatDraftAmount": "Amount",
+  "aiChatDraftCategory": "Category",
+  "aiChatDraftAccount": "Account",
+  "aiChatActiveFilter": "Showing transactions filtered by AI",
+  "aiChatClearFilter": "Clear filter"
 }

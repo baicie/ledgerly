@@ -335,4 +335,41 @@ void main() {
     expect(row.read<String?>('remote_upload_mode'), isNull);
     expect(row.read<int?>('remote_part_size_bytes'), isNull);
   });
+
+  test('v13 migration creates local-only AI chat tables', () async {
+    final underlying = sqlite3.openInMemory();
+    underlying.execute('PRAGMA user_version = 12;');
+    final db = AppDatabase.forTesting(NativeDatabase.opened(underlying));
+    addTearDown(db.close);
+
+    final tables = await db
+        .customSelect(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('ai_conversations', 'ai_messages')",
+        )
+        .get();
+    final indexes = await db
+        .customSelect(
+          "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_ai_%'",
+        )
+        .get();
+    final messageColumns =
+        await db.customSelect("PRAGMA table_info('ai_messages')").get();
+
+    expect(
+      tables.map((row) => row.read<String>('name')),
+      containsAll(['ai_conversations', 'ai_messages']),
+    );
+    expect(indexes, hasLength(2));
+    expect(
+      messageColumns.map((row) => row.read<String>('name')),
+      containsAll([
+        'conversation_id',
+        'role',
+        'content',
+        'structured_json',
+        'prompt_tokens',
+        'completion_tokens',
+      ]),
+    );
+  });
 }

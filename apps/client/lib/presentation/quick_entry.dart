@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../ai/chat/chat_models.dart';
 import '../data/ledger_repository.dart';
 import 'design/ledgerly_theme.dart';
 import 'quick_entry_sheet.dart';
@@ -16,6 +17,7 @@ import 'utils/adaptive.dart';
 Future<void> openQuickEntry(
   BuildContext context, {
   TransactionSummary? transaction,
+  AiTransactionDraft? draft,
 }) {
   if (isWideLayout(context)) {
     return showDialog<void>(
@@ -34,7 +36,7 @@ Future<void> openQuickEntry(
               maxWidth: 560,
               maxHeight: 720,
             ),
-            child: QuickEntrySheet(transaction: transaction),
+            child: QuickEntrySheet(transaction: transaction, draft: draft),
           ),
         );
       },
@@ -64,7 +66,7 @@ Future<void> openQuickEntry(
           ),
           child: SafeArea(
             top: false,
-            child: QuickEntrySheet(transaction: transaction),
+            child: QuickEntrySheet(transaction: transaction, draft: draft),
           ),
         ),
       );

@@ -78,8 +78,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -87,9 +86,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
     delegate,
-    GlobalMaterialLocalizations.delegate,
-    GlobalCupertinoLocalizations.delegate,
-    GlobalWidgetsLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
   ];
 
   /// A list of this localizations delegate's supported locales.
@@ -5263,6 +5260,276 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'{n} 天'**
   String dataGovernanceAutoIntervalDays(int n);
+
+  /// No description provided for @aiChatTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 对话'**
+  String get aiChatTitle;
+
+  /// No description provided for @aiChatSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'只读取当前账本，统计由本地工具计算'**
+  String get aiChatSubtitle;
+
+  /// No description provided for @aiChatNewConversation.
+  ///
+  /// In zh, this message translates to:
+  /// **'新对话'**
+  String get aiChatNewConversation;
+
+  /// No description provided for @aiChatHistory.
+  ///
+  /// In zh, this message translates to:
+  /// **'历史对话'**
+  String get aiChatHistory;
+
+  /// No description provided for @aiChatDeleteConversation.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除当前对话'**
+  String get aiChatDeleteConversation;
+
+  /// No description provided for @aiChatClearAll.
+  ///
+  /// In zh, this message translates to:
+  /// **'清空全部对话'**
+  String get aiChatClearAll;
+
+  /// No description provided for @aiChatDeleteConfirmTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除当前对话？'**
+  String get aiChatDeleteConfirmTitle;
+
+  /// No description provided for @aiChatDeleteConfirmBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'只会删除本机上的对话和工具结果，不影响账本流水。'**
+  String get aiChatDeleteConfirmBody;
+
+  /// No description provided for @aiChatClearAllConfirmTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'清空全部对话？'**
+  String get aiChatClearAllConfirmTitle;
+
+  /// No description provided for @aiChatClearAllConfirmBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'只会删除本机上的 AI 对话，不影响账本、预算或同步数据。'**
+  String get aiChatClearAllConfirmBody;
+
+  /// No description provided for @aiChatEmptyTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'问问你的账本'**
+  String get aiChatEmptyTitle;
+
+  /// No description provided for @aiChatEmptyBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'金额和统计由本地数据计算。涉及记账时只会生成草稿，确认后才写入。'**
+  String get aiChatEmptyBody;
+
+  /// No description provided for @aiChatInputHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'问支出、预算，或说“昨天午餐 38 元”'**
+  String get aiChatInputHint;
+
+  /// No description provided for @aiChatSend.
+  ///
+  /// In zh, this message translates to:
+  /// **'发送'**
+  String get aiChatSend;
+
+  /// No description provided for @aiChatThinking.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在查询本地账本…'**
+  String get aiChatThinking;
+
+  /// No description provided for @aiChatUnconfiguredTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'尚未配置模型'**
+  String get aiChatUnconfiguredTitle;
+
+  /// No description provided for @aiChatUnconfiguredBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'配置模型和 API Key 后即可对话。记账、报表和同步不受影响。'**
+  String get aiChatUnconfiguredBody;
+
+  /// No description provided for @aiChatOpenSettings.
+  ///
+  /// In zh, this message translates to:
+  /// **'去设置'**
+  String get aiChatOpenSettings;
+
+  /// No description provided for @aiChatQuickSummary.
+  ///
+  /// In zh, this message translates to:
+  /// **'总结本月支出'**
+  String get aiChatQuickSummary;
+
+  /// No description provided for @aiChatQuickTop.
+  ///
+  /// In zh, this message translates to:
+  /// **'找出金额最高的五笔支出'**
+  String get aiChatQuickTop;
+
+  /// No description provided for @aiChatQuickBudget.
+  ///
+  /// In zh, this message translates to:
+  /// **'检查预算超支'**
+  String get aiChatQuickBudget;
+
+  /// No description provided for @aiChatQuickDraft.
+  ///
+  /// In zh, this message translates to:
+  /// **'帮我记一笔账'**
+  String get aiChatQuickDraft;
+
+  /// No description provided for @aiChatQuickReport.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续分析这份报表'**
+  String get aiChatQuickReport;
+
+  /// No description provided for @aiChatQuickReportTransactions.
+  ///
+  /// In zh, this message translates to:
+  /// **'具体是哪几笔支出'**
+  String get aiChatQuickReportTransactions;
+
+  /// No description provided for @aiChatSourceTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'数据来源'**
+  String get aiChatSourceTitle;
+
+  /// No description provided for @aiChatViewTransactions.
+  ///
+  /// In zh, this message translates to:
+  /// **'查看相关流水'**
+  String get aiChatViewTransactions;
+
+  /// No description provided for @aiChatTransactionsTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'相关流水'**
+  String get aiChatTransactionsTitle;
+
+  /// No description provided for @aiChatDraftTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 记账草稿'**
+  String get aiChatDraftTitle;
+
+  /// No description provided for @aiChatDraftConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'去确认并记账'**
+  String get aiChatDraftConfirm;
+
+  /// No description provided for @aiChatDraftPending.
+  ///
+  /// In zh, this message translates to:
+  /// **'尚未写入账本，确认后会走正常记账与同步流程'**
+  String get aiChatDraftPending;
+
+  /// No description provided for @aiChatPrivacy.
+  ///
+  /// In zh, this message translates to:
+  /// **'对话只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本或设备 ID。'**
+  String get aiChatPrivacy;
+
+  /// No description provided for @aiChatNoConversations.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有历史对话'**
+  String get aiChatNoConversations;
+
+  /// No description provided for @aiChatFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'对话失败：{error}'**
+  String aiChatFailed(String error);
+
+  /// No description provided for @aiChatDelete.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除'**
+  String get aiChatDelete;
+
+  /// No description provided for @aiChatAskReport.
+  ///
+  /// In zh, this message translates to:
+  /// **'询问这份报表'**
+  String get aiChatAskReport;
+
+  /// No description provided for @aiChatFollowUp.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续追问'**
+  String get aiChatFollowUp;
+
+  /// No description provided for @aiChatContextPeriod.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前范围'**
+  String get aiChatContextPeriod;
+
+  /// No description provided for @aiChatContextReport.
+  ///
+  /// In zh, this message translates to:
+  /// **'报表上下文'**
+  String get aiChatContextReport;
+
+  /// No description provided for @aiChatContextInsight.
+  ///
+  /// In zh, this message translates to:
+  /// **'分析上下文'**
+  String get aiChatContextInsight;
+
+  /// No description provided for @aiDraftQuickEntryTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'来自 AI 草稿，请核对后再保存'**
+  String get aiDraftQuickEntryTitle;
+
+  /// No description provided for @aiChatDraftAmount.
+  ///
+  /// In zh, this message translates to:
+  /// **'金额'**
+  String get aiChatDraftAmount;
+
+  /// No description provided for @aiChatDraftCategory.
+  ///
+  /// In zh, this message translates to:
+  /// **'分类'**
+  String get aiChatDraftCategory;
+
+  /// No description provided for @aiChatDraftAccount.
+  ///
+  /// In zh, this message translates to:
+  /// **'账户'**
+  String get aiChatDraftAccount;
+
+  /// No description provided for @aiChatActiveFilter.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在按 AI 筛选流水'**
+  String get aiChatActiveFilter;
+
+  /// No description provided for @aiChatClearFilter.
+  ///
+  /// In zh, this message translates to:
+  /// **'清除筛选'**
+  String get aiChatClearFilter;
 }
 
 class _AppLocalizationsDelegate

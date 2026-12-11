@@ -6,6 +6,10 @@ import 'package:flutter_riverpod/legacy.dart';
 import '../ai/ai_models.dart';
 import '../ai/ai_settings_store.dart';
 import '../ai/chat_client.dart';
+import '../ai/chat/chat_controller.dart';
+import '../ai/chat/chat_repository.dart';
+import '../ai/chat/chat_service.dart';
+import '../ai/chat/chat_tool_registry.dart';
 import '../ai/insight_period.dart';
 import '../ai/insight_repository.dart';
 import '../ai/insight_service.dart';
@@ -26,6 +30,35 @@ final aiSettingsControllerProvider =
 
 final aiChatClientProvider = Provider<AiChatClient>((ref) {
   return OpenAiCompatibleChatClient();
+});
+
+final chatRepositoryProvider = Provider<ChatRepository>((ref) {
+  return ChatRepository(ref.watch(databaseProvider));
+});
+
+final chatToolRegistryProvider = Provider<ChatToolRegistry>((ref) {
+  return ChatToolRegistry(
+    ledgerRepository: ref.watch(ledgerRepositoryProvider),
+    budgetRepository: ref.watch(localBudgetRepositoryProvider),
+    recurringRepository: ref.watch(localRecurringRepositoryProvider),
+    bookId: ref.watch(selectedBookIdProvider),
+  );
+});
+
+final chatServiceProvider = Provider<ChatService>((ref) {
+  return ChatService(
+    chatRepository: ref.watch(chatRepositoryProvider),
+    chatClient: ref.watch(aiChatClientProvider),
+    toolRegistry: ref.watch(chatToolRegistryProvider),
+  );
+});
+
+final chatControllerProvider = ChangeNotifierProvider<ChatController>((ref) {
+  return ChatController(
+    chatRepository: ref.watch(chatRepositoryProvider),
+    chatService: ref.watch(chatServiceProvider),
+    bookId: ref.watch(selectedBookIdProvider),
+  );
 });
 
 final insightRepositoryProvider = Provider<InsightRepository>((ref) {

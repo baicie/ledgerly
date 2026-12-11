@@ -3,10 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../ai/ai_models.dart';
+import '../../ai/chat/chat_models.dart';
 import '../../ai/insight_period.dart';
 import '../../application/feed_search.dart';
+import '../../data/ledger_repository.dart';
 import '../../l10n/l10n.dart';
 import '../ai_providers.dart';
+import '../ai_chat_launcher.dart';
+import '../design/ledgerly_theme.dart';
 import '../quick_entry.dart';
 import '../providers.dart';
 import '../widgets/ai_insight_card.dart';
@@ -17,21 +21,81 @@ import '../widgets/ledgerly_summary_card.dart';
 import 'attachments_page.dart';
 
 class FeedPage extends ConsumerStatefulWidget {
-  const FeedPage({super.key});
+  const FeedPage({
+    super.key,
+    this.initialFrom,
+    this.initialTo,
+    this.initialCategory,
+    this.initialKeyword,
+    this.initialKind,
+  });
+
+  final String? initialFrom;
+  final String? initialTo;
+  final String? initialCategory;
+  final String? initialKeyword;
+  final String? initialKind;
 
   @override
   ConsumerState<FeedPage> createState() => _FeedPageState();
 }
 
 class _FeedPageState extends ConsumerState<FeedPage> {
+  late final TextEditingController _searchController;
   var _query = '';
   FeedSourceFilter _sourceFilter = FeedSourceFilter.all;
+  String? _filterFrom;
+  String? _filterTo;
+  String? _filterCategory;
+  String? _filterKind;
+
+  @override
+  void initState() {
+    super.initState();
+    _filterFrom = widget.initialFrom;
+    _filterTo = widget.initialTo;
+    _filterCategory = widget.initialCategory;
+    _filterKind = widget.initialKind;
+    _query = widget.initialKeyword?.trim() ?? '';
+    _searchController = TextEditingController(text: _query);
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant FeedPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final filterChanged = oldWidget.initialFrom != widget.initialFrom ||
+        oldWidget.initialTo != widget.initialTo ||
+        oldWidget.initialCategory != widget.initialCategory ||
+        oldWidget.initialKind != widget.initialKind;
+    final keywordChanged = oldWidget.initialKeyword != widget.initialKeyword;
+    if (!filterChanged && !keywordChanged) return;
+    setState(() {
+      if (filterChanged) {
+        _filterFrom = widget.initialFrom;
+        _filterTo = widget.initialTo;
+        _filterCategory = widget.initialCategory;
+        _filterKind = widget.initialKind;
+      }
+      if (keywordChanged) {
+        _query = widget.initialKeyword?.trim() ?? '';
+        _searchController.text = _query;
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = l10nOf(context);
     final month = ref.watch(selectedMonthProvider);
-    final transactions = ref.watch(monthTransactionsProvider);
+    final transactions = _hasExternalFilter
+        ? ref.watch(transactionListProvider)
+        : ref.watch(monthTransactionsProvider);
     final summary = ref.watch(
       filteredMonthlyLedgerSummaryProvider(_sourceFilter),
     );
@@ -40,8 +104,16 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     final configured =
         ref.watch(aiSettingsControllerProvider).settings.isConfigured;
     return Scaffold(
+      floatingActionButton: FloatingActionButton.small(
+        key: const Key('feed-ai-chat-entry'),
+        tooltip: l10n.aiChatTitle,
+        heroTag: 'feed-ai-chat',
+        onPressed: () => _openChat(context, month),
+        child: const Icon(Icons.auto_awesome, size: 20),
+      ),
       body: SafeArea(
         child: LedgerlyContent(
+          bottomPadding: 88,
           slivers: [
             SliverToBoxAdapter(
               child: LedgerlyPageHeader(
@@ -61,6 +133,7 @@ class _FeedPageState extends ConsumerState<FeedPage> {
               sliver: SliverToBoxAdapter(
                 child: TextField(
                   key: const Key('feed-search'),
+                  controller: _searchController,
                   onChanged: (value) => setState(() => _query = value),
                   decoration: InputDecoration(
                     prefixIcon: const Icon(Icons.search),
@@ -69,6 +142,19 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                 ),
               ),
             ),
+            if (_hasExternalFilter)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                sliver: SliverToBoxAdapter(
+                  child: _FeedFilterBanner(
+                    from: _filterFrom,
+                    to: _filterTo,
+                    category: _filterCategory,
+                    kind: _filterKind,
+                    onClear: _clearExternalFilter,
+                  ),
+                ),
+              ),
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
               sliver: SliverToBoxAdapter(
@@ -120,8 +206,9 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                   _query,
                   l10n,
                   sourceFilter: _sourceFilter,
-                );
-                final searching = _query.trim().isNotEmpty;
+                ).where(_matchesExternalFilter).toList();
+                final searching =
+                    _query.trim().isNotEmpty || _hasExternalFilter;
                 return FeedTransactionList(
                   transactions: filtered,
                   expandAll: searching,
@@ -178,6 +265,62 @@ class _FeedPageState extends ConsumerState<FeedPage> {
       month.year,
       month.month + offset,
     );
+  }
+
+  void _openChat(BuildContext context, DateTime month) {
+    final l10n = l10nOf(context);
+    openAiChat(
+      context,
+      pageContext: ChatPageContext(
+        source: ChatEntrySource.feed,
+        periodStart: DateTime(month.year, month.month),
+        periodEnd: DateTime(month.year, month.month + 1, 0),
+        periodLabel: l10n.monthPickerLabel(month.year, month.month),
+      ),
+    );
+  }
+
+  bool get _hasExternalFilter =>
+      _filterFrom != null ||
+      _filterTo != null ||
+      _filterCategory != null ||
+      _filterKind != null;
+
+  bool _matchesExternalFilter(TransactionSummary transaction) {
+    final local = transaction.occurredAt.toLocal();
+    final day = DateTime(local.year, local.month, local.day);
+    final from = _parseDate(_filterFrom);
+    final to = _parseDate(_filterTo);
+    if (from != null && day.isBefore(from)) return false;
+    if (to != null && day.isAfter(to)) return false;
+    if (_filterCategory != null) {
+      final haystack = [
+        transaction.categoryName ?? '',
+        localizedLedgerName(l10nOf(context), transaction.categoryName),
+      ].join(' ').toLowerCase();
+      if (!haystack.contains(_filterCategory!.toLowerCase())) return false;
+    }
+    if (_filterKind != null &&
+        transaction.kind.name != _filterKind!.toLowerCase()) {
+      return false;
+    }
+    return true;
+  }
+
+  DateTime? _parseDate(String? value) {
+    if (value == null || value.isEmpty) return null;
+    final parsed = DateTime.tryParse(value);
+    if (parsed == null) return null;
+    return DateTime(parsed.year, parsed.month, parsed.day);
+  }
+
+  void _clearExternalFilter() {
+    setState(() {
+      _filterFrom = null;
+      _filterTo = null;
+      _filterCategory = null;
+      _filterKind = null;
+    });
   }
 
   Future<void> _deleteTransaction(WidgetRef ref, String id) async {
@@ -253,6 +396,11 @@ class _DayAiInsight extends ConsumerWidget {
           onConfigure: () => context.go('/settings/ai'),
           onGenerate:
               view.canGenerate ? () => regenerateAiInsight(ref, period) : null,
+          onFollowUp: () => openAiChat(
+            context,
+            pageContext: insightChatContext(view),
+            initialPrompt: l10nOf(context).aiChatQuickReport,
+          ),
         );
       },
       loading: () {
@@ -280,6 +428,61 @@ bool _dayHasReadyInsight(WidgetRef ref, DateTime day) {
   final views = ref.watch(monthDailyAiInsightsProvider).asData?.value;
   final view = views?[InsightPeriod.daily(day).key];
   return view?.status == AiInsightStatus.ready;
+}
+
+class _FeedFilterBanner extends StatelessWidget {
+  const _FeedFilterBanner({
+    required this.from,
+    required this.to,
+    required this.category,
+    required this.kind,
+    required this.onClear,
+  });
+
+  final String? from;
+  final String? to;
+  final String? category;
+  final String? kind;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = l10nOf(context);
+    final values = [
+      if (from != null) from!,
+      if (to != null) to!,
+      if (category != null) category!,
+      if (kind != null) kind!,
+    ];
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: LedgerlyColors.actionSurface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: LedgerlyColors.action),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.filter_list,
+            size: 18,
+            color: LedgerlyColors.actionStrong,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${l10n.aiChatActiveFilter} · ${values.join(' · ')}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          TextButton(
+            onPressed: onClear,
+            child: Text(l10n.aiChatClearFilter),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _FeedError extends StatelessWidget {

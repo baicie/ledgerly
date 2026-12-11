@@ -11,6 +11,7 @@ class AiInsightCard extends StatefulWidget {
     required this.view,
     this.onConfigure,
     this.onGenerate,
+    this.onFollowUp,
     this.busy = false,
     this.embedded = false,
     this.initiallyExpanded = false,
@@ -19,6 +20,7 @@ class AiInsightCard extends StatefulWidget {
   final AiInsightView view;
   final VoidCallback? onConfigure;
   final VoidCallback? onGenerate;
+  final VoidCallback? onFollowUp;
   final bool busy;
   final bool embedded;
   final bool initiallyExpanded;
@@ -225,6 +227,18 @@ class _AiInsightCardState extends State<AiInsightCard> {
               const SizedBox(height: 8),
               for (final item in view.advice)
                 Text(item, style: Theme.of(context).textTheme.bodyMedium),
+            ],
+            if (widget.onFollowUp != null) ...[
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  key: const Key('ai-insight-follow-up'),
+                  onPressed: widget.onFollowUp,
+                  icon: const Icon(Icons.chat_bubble_outline, size: 18),
+                  label: Text(l10n.aiChatFollowUp),
+                ),
+              ),
             ],
             if (view.model != null) ...[
               const SizedBox(height: 10),

@@ -381,6 +381,8 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
     final l10n = L10n.current;
     final opencode =
         _provider == AiProviderKind.opencode ? l10n.aiCapabilityOpencode : '';
-    return '${l10n.aiCapabilityProtocol}$opencode\n${l10n.aiCapabilityUsage(_provider.usageHint)}';
+    return '${l10n.aiCapabilityProtocol}$opencode\n'
+        '${l10n.aiCapabilityUsage(_provider.usageHint)}\n'
+        '${l10n.aiChatPrivacy}';
   }
 }

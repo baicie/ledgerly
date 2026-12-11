@@ -3034,4 +3034,149 @@ class AppLocalizationsEn extends AppLocalizations {
   String dataGovernanceAutoIntervalDays(int n) {
     return '$n days';
   }
+
+  @override
+  String get aiChatTitle => 'AI chat';
+
+  @override
+  String get aiChatSubtitle =>
+      'Reads this ledger only; totals are calculated locally';
+
+  @override
+  String get aiChatNewConversation => 'New chat';
+
+  @override
+  String get aiChatHistory => 'Chat history';
+
+  @override
+  String get aiChatDeleteConversation => 'Delete current chat';
+
+  @override
+  String get aiChatClearAll => 'Clear all chats';
+
+  @override
+  String get aiChatDeleteConfirmTitle => 'Delete this chat?';
+
+  @override
+  String get aiChatDeleteConfirmBody =>
+      'Only the chat and tool results on this device are deleted. Ledger entries stay untouched.';
+
+  @override
+  String get aiChatClearAllConfirmTitle => 'Clear all chats?';
+
+  @override
+  String get aiChatClearAllConfirmBody =>
+      'Only AI chats on this device are deleted. Ledger, budgets, and sync data stay untouched.';
+
+  @override
+  String get aiChatEmptyTitle => 'Ask your ledger';
+
+  @override
+  String get aiChatEmptyBody =>
+      'Amounts and totals come from local data. New transactions stay drafts until you confirm them.';
+
+  @override
+  String get aiChatInputHint =>
+      'Ask about spending, budgets, or say “lunch yesterday, 38”';
+
+  @override
+  String get aiChatSend => 'Send';
+
+  @override
+  String get aiChatThinking => 'Querying your local ledger…';
+
+  @override
+  String get aiChatUnconfiguredTitle => 'Model not configured';
+
+  @override
+  String get aiChatUnconfiguredBody =>
+      'Add a model and API key to chat. Transactions, reports, and sync keep working without it.';
+
+  @override
+  String get aiChatOpenSettings => 'Open settings';
+
+  @override
+  String get aiChatQuickSummary => 'Summarize this month’s spending';
+
+  @override
+  String get aiChatQuickTop => 'Find the five largest expenses';
+
+  @override
+  String get aiChatQuickBudget => 'Check budget overruns';
+
+  @override
+  String get aiChatQuickDraft => 'Draft a transaction';
+
+  @override
+  String get aiChatQuickReport => 'Keep analyzing this report';
+
+  @override
+  String get aiChatQuickReportTransactions => 'Which transactions are these?';
+
+  @override
+  String get aiChatSourceTitle => 'Data sources';
+
+  @override
+  String get aiChatViewTransactions => 'View related transactions';
+
+  @override
+  String get aiChatTransactionsTitle => 'Related transactions';
+
+  @override
+  String get aiChatDraftTitle => 'AI transaction draft';
+
+  @override
+  String get aiChatDraftConfirm => 'Review and save';
+
+  @override
+  String get aiChatDraftPending =>
+      'Not written yet. Confirming uses the normal transaction and sync flow.';
+
+  @override
+  String get aiChatPrivacy =>
+      'Chats stay on this device. Only your question, period, amounts, categories, and truncated notes are sent to the model—never ledger or device IDs.';
+
+  @override
+  String get aiChatNoConversations => 'No chats yet';
+
+  @override
+  String aiChatFailed(String error) {
+    return 'Chat failed: $error';
+  }
+
+  @override
+  String get aiChatDelete => 'Delete';
+
+  @override
+  String get aiChatAskReport => 'Ask about this report';
+
+  @override
+  String get aiChatFollowUp => 'Ask a follow-up';
+
+  @override
+  String get aiChatContextPeriod => 'Current period';
+
+  @override
+  String get aiChatContextReport => 'Report context';
+
+  @override
+  String get aiChatContextInsight => 'Insight context';
+
+  @override
+  String get aiDraftQuickEntryTitle => 'AI draft — review before saving';
+
+  @override
+  String get aiChatDraftAmount => 'Amount';
+
+  @override
+  String get aiChatDraftCategory => 'Category';
+
+  @override
+  String get aiChatDraftAccount => 'Account';
+
+  @override
+  String get aiChatActiveFilter => 'Showing transactions filtered by AI';
+
+  @override
+  String get aiChatClearFilter => 'Clear filter';
 }

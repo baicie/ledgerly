@@ -42,6 +42,7 @@ void main() {
     });
 
     testWidgets('renders ready highlights and advice', (tester) async {
+      AiInsightView? followed;
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
@@ -67,6 +68,7 @@ void main() {
             home: Scaffold(
               body: ReportsInsightCard(
                 period: InsightPeriod.monthOf(DateTime(2026, 8)),
+                onFollowUp: (view) => followed = view,
               ),
             ),
           ),
@@ -81,6 +83,8 @@ void main() {
       expect(find.text('建议'), findsOneWidget);
       expect(find.text('取消一项未使用的订阅'), findsOneWidget);
       expect(find.textContaining('deepseek-v4-flash'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('report-insight-follow-up')));
+      expect(followed?.periodKey, '2026-08');
     });
 
     testWidgets('renders error state when insight fails', (tester) async {

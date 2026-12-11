@@ -15,6 +15,7 @@ class ReportsInsightCard extends ConsumerStatefulWidget {
     required this.period,
     this.title,
     this.onConfigure,
+    this.onFollowUp,
   });
 
   /// Period used to fetch/generate the insight.
@@ -25,6 +26,9 @@ class ReportsInsightCard extends ConsumerStatefulWidget {
 
   /// Navigate to AI settings. Hidden when null.
   final VoidCallback? onConfigure;
+
+  /// Open the chat with this generated insight as context.
+  final ValueChanged<AiInsightView>? onFollowUp;
 
   @override
   ConsumerState<ReportsInsightCard> createState() => _ReportsInsightCardState();
@@ -74,8 +78,11 @@ class _ReportsInsightCardState extends ConsumerState<ReportsInsightCard> {
             viewAsync.when(
               loading: () => const _LoadingBody(),
               error: (err, _) => _ErrorBody(message: err.toString()),
-              data: (view) =>
-                  _InsightBody(view: view, onConfigure: widget.onConfigure),
+              data: (view) => _InsightBody(
+                view: view,
+                onConfigure: widget.onConfigure,
+                onFollowUp: widget.onFollowUp,
+              ),
             ),
           ],
         ),
@@ -94,9 +101,14 @@ class _ReportsInsightCardState extends ConsumerState<ReportsInsightCard> {
 }
 
 class _InsightBody extends StatelessWidget {
-  const _InsightBody({required this.view, this.onConfigure});
+  const _InsightBody({
+    required this.view,
+    this.onConfigure,
+    this.onFollowUp,
+  });
   final AiInsightView view;
   final VoidCallback? onConfigure;
+  final ValueChanged<AiInsightView>? onFollowUp;
 
   @override
   Widget build(BuildContext context) {
@@ -110,14 +122,15 @@ class _InsightBody extends StatelessWidget {
           message: view.errorMessage ?? view.headline ?? 'Insight failed',
         );
       case AiInsightStatus.ready:
-        return _ReadyBody(view: view);
+        return _ReadyBody(view: view, onFollowUp: onFollowUp);
     }
   }
 }
 
 class _ReadyBody extends StatelessWidget {
-  const _ReadyBody({required this.view});
+  const _ReadyBody({required this.view, this.onFollowUp});
   final AiInsightView view;
+  final ValueChanged<AiInsightView>? onFollowUp;
 
   @override
   Widget build(BuildContext context) {
@@ -188,6 +201,18 @@ class _ReadyBody extends StatelessWidget {
                     ?.copyWith(color: theme.colorScheme.outline),
               ),
             ],
+          ),
+        ],
+        if (onFollowUp != null) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              key: const Key('report-insight-follow-up'),
+              onPressed: () => onFollowUp!(view),
+              icon: const Icon(Icons.chat_bubble_outline, size: 18),
+              label: Text(L10n.current.aiChatFollowUp),
+            ),
           ),
         ],
         const SizedBox(height: 8),
@@ -273,7 +298,8 @@ class _EmptyBody extends StatelessWidget {
         Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+            color: theme.colorScheme.surfaceContainerHighest
+                .withValues(alpha: 0.4),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Column(
@@ -317,8 +343,7 @@ class _ErrorBody extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(Icons.error_outline,
-            color: theme.colorScheme.error, size: 18),
+        Icon(Icons.error_outline, color: theme.colorScheme.error, size: 18),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
@@ -358,7 +383,8 @@ class _LoadingBody extends StatelessWidget {
 }
 
 class _SkeletonBar extends StatelessWidget {
-  const _SkeletonBar({required this.width, required this.height, required this.color});
+  const _SkeletonBar(
+      {required this.width, required this.height, required this.color});
   final double width;
   final double height;
   final Color color;
@@ -386,7 +412,9 @@ class _SectionLabel extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 4),
       child: Text(
         text,
-        style: Theme.of(context).textTheme.labelMedium
+        style: Theme.of(context)
+            .textTheme
+            .labelMedium
             ?.copyWith(fontWeight: FontWeight.w600),
       ),
     );
@@ -436,15 +464,14 @@ class _InsightFooter extends StatelessWidget {
       parts.add(stamp);
     }
     if (view.promptTokens != null || view.completionTokens != null) {
-      final tokens =
-          (view.promptTokens ?? 0) + (view.completionTokens ?? 0);
+      final tokens = (view.promptTokens ?? 0) + (view.completionTokens ?? 0);
       parts.add('$tokens tok');
     }
     if (parts.isEmpty) return const SizedBox.shrink();
     return Text(
       parts.join(' · '),
-      style:
-          theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.outline),
+      style: theme.textTheme.labelSmall
+          ?.copyWith(color: theme.colorScheme.outline),
     );
   }
 }

@@ -9,6 +9,7 @@ import '../../ai/insight_period.dart';
 import '../../application/report_csv_formatter.dart';
 import '../../application/reports_range.dart';
 import '../../l10n/l10n.dart';
+import '../ai_chat_launcher.dart';
 import '../providers.dart';
 import '../widgets/categories_sheet.dart';
 import '../widgets/category_pie_chart.dart';
@@ -70,6 +71,12 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
               ref.invalidate(reportBudgetProvider);
             },
           ),
+          IconButton(
+            key: const Key('reports-ai-chat-entry'),
+            tooltip: L10n.current.aiChatAskReport,
+            icon: const Icon(Icons.auto_awesome_outlined),
+            onPressed: () => _openReportChat(range, rangeLabel),
+          ),
           PopupMenuButton<String>(
             icon: _isExporting
                 ? const SizedBox(
@@ -123,6 +130,11 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
             ReportsInsightCard(
               period: InsightPeriod.monthOf(range.anchor),
               onConfigure: () => context.push('/settings/ai'),
+              onFollowUp: (view) => openAiChat(
+                context,
+                pageContext: insightChatContext(view),
+                initialPrompt: L10n.current.aiChatQuickReport,
+              ),
               title: L10n.current.aiInsightCardTitle,
             ),
             const SizedBox(height: 24),
@@ -213,6 +225,23 @@ class _ReportsPageState extends ConsumerState<ReportsPage> {
         ShareParams(text: text),
       );
     }
+  }
+
+  void _openReportChat(ReportsRange range, String label) {
+    final bounds = range.resolve();
+    final inclusiveEnd = DateTime(
+      bounds.end.year,
+      bounds.end.month,
+      bounds.end.day - 1,
+    );
+    openAiChat(
+      context,
+      pageContext: reportRangeChatContext(
+        start: bounds.start,
+        inclusiveEnd: inclusiveEnd,
+        periodLabel: label,
+      ),
+    );
   }
 
   String _rangeLabel(ReportsRange range) {

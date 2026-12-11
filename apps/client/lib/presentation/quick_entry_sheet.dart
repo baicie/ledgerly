@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../ai/chat/chat_models.dart';
 import '../data/ledger_repository.dart';
 import '../l10n/l10n.dart';
 import 'design/ledgerly_theme.dart';
@@ -17,9 +18,14 @@ enum QuickEntryMode { expense, income, transfer }
 /// bottom sheet (narrow screens) or a centered dialog (wide screens). See
 /// `openQuickEntry` in `quick_entry.dart`.
 class QuickEntrySheet extends ConsumerStatefulWidget {
-  const QuickEntrySheet({super.key, this.transaction});
+  const QuickEntrySheet({
+    super.key,
+    this.transaction,
+    this.draft,
+  });
 
   final TransactionSummary? transaction;
+  final AiTransactionDraft? draft;
 
   @override
   ConsumerState<QuickEntrySheet> createState() => _QuickEntrySheetState();
@@ -53,6 +59,16 @@ class _QuickEntrySheetState extends ConsumerState<QuickEntrySheet> {
       _accountId = transaction.accountId;
       _toAccountId = transaction.toAccountId;
       _note.text = transaction.description ?? '';
+    } else if (widget.draft != null) {
+      final draft = widget.draft!;
+      _mode = draft.kind == AiDraftKind.income
+          ? QuickEntryMode.income
+          : QuickEntryMode.expense;
+      _occurredAt = draft.occurredAt.toLocal();
+      _amount = _amountInput(draft.amountMinor);
+      _categoryId = draft.categoryId;
+      _accountId = draft.accountId;
+      _note.text = draft.description;
     }
   }
 
@@ -93,13 +109,22 @@ class _QuickEntrySheetState extends ConsumerState<QuickEntrySheet> {
         .where((row) => row.type == 'asset' || row.type == 'liability')
         .toList();
     final l10n = l10nOf(context);
-    final category = _findRow(categories, _categoryId);
-    final account = _findRow(accounts, _accountId);
+    final category = _findRow(
+      categories,
+      _categoryId,
+      allowFallback: widget.draft == null,
+    );
+    final account = _findRow(
+      accounts,
+      _accountId,
+      allowFallback: widget.draft == null,
+    );
     final toAccount = _findRow(
       accounts,
       _toAccountId,
       fallbackIndex: accounts.length > 1 ? 1 : 0,
     );
+    final draft = widget.draft;
 
     return Column(
       children: [
@@ -165,6 +190,54 @@ class _QuickEntrySheetState extends ConsumerState<QuickEntrySheet> {
             ),
           ),
         ),
+        if (draft != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+            child: Container(
+              key: const Key('quick-entry-ai-draft-banner'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: LedgerlyColors.actionSurface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: LedgerlyColors.action),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.auto_awesome_outlined,
+                        size: 18,
+                        color: LedgerlyColors.actionStrong,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          l10n.aiDraftQuickEntryTitle,
+                          style:
+                              Theme.of(context).textTheme.labelLarge?.copyWith(
+                                    color: LedgerlyColors.ink,
+                                  ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (draft.warnings.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    for (final warning in draft.warnings)
+                      Text(
+                        warning,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: LedgerlyColors.muted,
+                            ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
         Padding(
           padding: shortViewport
               ? const EdgeInsets.fromLTRB(16, 1, 16, 1)
@@ -225,7 +298,9 @@ class _QuickEntrySheetState extends ConsumerState<QuickEntrySheet> {
                     QuickEntrySelectionField(
                       key: const Key('quick-category-field'),
                       label: l10n.category,
-                      value: localizedLedgerName(l10n, category?.name),
+                      value: category == null && draft?.categoryName != null
+                          ? '${draft!.categoryName}（请选择）'
+                          : localizedLedgerName(l10n, category?.name),
                       icon: ledgerIconFor(category?.name),
                       color: ledgerColorFor(
                         category?.name,
@@ -239,7 +314,9 @@ class _QuickEntrySheetState extends ConsumerState<QuickEntrySheet> {
                     label: _mode == QuickEntryMode.transfer
                         ? l10n.fromAccount
                         : l10n.account,
-                    value: localizedLedgerName(l10n, account?.name),
+                    value: account == null && draft?.accountName != null
+                        ? '${draft!.accountName}（请选择）'
+                        : localizedLedgerName(l10n, account?.name),
                     icon: ledgerIconFor(account?.name),
                     color: ledgerColorFor(account?.name),
                     onTap: accounts.isEmpty
@@ -393,11 +470,13 @@ class _QuickEntrySheetState extends ConsumerState<QuickEntrySheet> {
     List<AccountBalanceRow> rows,
     String? id, {
     int fallbackIndex = 0,
+    bool allowFallback = true,
   }) {
     for (final row in rows) {
       if (row.id == id) return row;
     }
     if (rows.isEmpty) return null;
+    if (!allowFallback) return null;
     final index = fallbackIndex < 0
         ? 0
         : fallbackIndex >= rows.length

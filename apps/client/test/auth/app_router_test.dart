@@ -11,6 +11,7 @@ void main() {
       '/reports',
     );
     expect(authRedirect(const AuthState.local(), '/settings'), isNull);
+    expect(authRedirect(const AuthState.local(), '/ai/chat'), isNull);
     expect(
       authRedirect(const AuthState.local(), '/settings/categories'),
       isNull,
@@ -39,8 +40,10 @@ void main() {
     }
     expect(authRedirect(const AuthState.local(), '/settings/export'), isNull);
     expect(authRedirect(const AuthState.local(), '/settings/budgets'), isNull);
-    expect(authRedirect(const AuthState.local(), '/settings/recurring'), isNull);
-    expect(authRedirect(const AuthState.local(), '/settings/attachments'), isNull);
+    expect(
+        authRedirect(const AuthState.local(), '/settings/recurring'), isNull);
+    expect(
+        authRedirect(const AuthState.local(), '/settings/attachments'), isNull);
     expect(authRedirect(const AuthState.local(), '/settings/import'), isNull);
     expect(authRedirect(const AuthState.local(), '/settings/lock'), isNull);
   });

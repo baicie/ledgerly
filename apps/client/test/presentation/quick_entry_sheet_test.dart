@@ -4,6 +4,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ledgerly_client/ai/chat/chat_models.dart';
 import 'package:ledgerly_client/application/ledger_app_service.dart';
 import 'package:ledgerly_client/data/database.dart';
 import 'package:ledgerly_client/data/ledger_repository.dart';
@@ -360,6 +361,99 @@ void main() {
     expect(find.byType(QuickEntryKeypad), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('quick entry prefills an AI draft without saving it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final draft = AiTransactionDraft(
+      kind: AiDraftKind.expense,
+      occurredAt: DateTime(2026, 12, 10, 12),
+      amountMinor: BigInt.from(3800),
+      description: '午餐',
+      categoryId: accountKeyFood(defaultBookId),
+      categoryName: '餐饮',
+      accountId: accountKeyBank(defaultBookId),
+      accountName: '银行卡',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          accountBalancesProvider.overrideWith((ref) async => _accounts),
+        ],
+        child: MaterialApp(
+          home: _QuickEntryHost(draft: draft),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('open-quick-entry')));
+    await tester.pumpAndSettle();
+
+    expect(
+        find.byKey(const Key('quick-entry-ai-draft-banner')), findsOneWidget);
+    expect(find.text('38.00'), findsOneWidget);
+    expect(find.text('午餐'), findsOneWidget);
+    expect(find.text('餐饮'), findsOneWidget);
+    expect(find.text('银行卡'), findsOneWidget);
+    expect(find.text('2026年12月10日'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('confirming an AI draft uses the normal ledger write flow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repository = LedgerRepository(
+      db,
+      deviceIdLoader: () async => 'ai-draft-save-device',
+    );
+    await repository.seedIfEmpty();
+    final service = LedgerAppService(repository);
+    final draft = AiTransactionDraft(
+      kind: AiDraftKind.expense,
+      occurredAt: DateTime.now(),
+      amountMinor: BigInt.from(3800),
+      description: '午餐',
+      categoryId: accountKeyFood(defaultBookId),
+      categoryName: '餐饮',
+      accountId: accountKeyCash(defaultBookId),
+      accountName: '现金',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ledgerAppServiceProvider.overrideWithValue(service),
+          accountBalancesProvider.overrideWith((ref) async => _accounts),
+        ],
+        child: MaterialApp(home: _QuickEntryHost(draft: draft)),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('open-quick-entry')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('quick-entry-save')));
+    await tester.pumpAndSettle();
+
+    final transaction =
+        (await repository.watchSummariesSync(defaultBookId)).single;
+    expect(transaction.amountMinor, BigInt.from(3800));
+    expect(transaction.description, '午餐');
+    expect(transaction.categoryName, 'Food');
+    final pending = await repository.listPending(defaultBookId);
+    expect(pending, hasLength(1));
+    expect(pending.single.operation, 'create');
+    expect(tester.takeException(), isNull);
+  });
 }
 
 final _accounts = [
@@ -390,9 +484,10 @@ final _accounts = [
 ];
 
 class _QuickEntryHost extends StatelessWidget {
-  const _QuickEntryHost({this.transaction});
+  const _QuickEntryHost({this.transaction, this.draft});
 
   final TransactionSummary? transaction;
+  final AiTransactionDraft? draft;
 
   @override
   Widget build(BuildContext context) {
@@ -400,7 +495,11 @@ class _QuickEntryHost extends StatelessWidget {
       body: Center(
         child: FilledButton(
           key: const Key('open-quick-entry'),
-          onPressed: () => openQuickEntry(context, transaction: transaction),
+          onPressed: () => openQuickEntry(
+            context,
+            transaction: transaction,
+            draft: draft,
+          ),
           child: const Text('记一笔'),
         ),
       ),

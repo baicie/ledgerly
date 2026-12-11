@@ -2888,4 +2888,141 @@ class AppLocalizationsZh extends AppLocalizations {
   String dataGovernanceAutoIntervalDays(int n) {
     return '$n 天';
   }
+
+  @override
+  String get aiChatTitle => 'AI 对话';
+
+  @override
+  String get aiChatSubtitle => '只读取当前账本，统计由本地工具计算';
+
+  @override
+  String get aiChatNewConversation => '新对话';
+
+  @override
+  String get aiChatHistory => '历史对话';
+
+  @override
+  String get aiChatDeleteConversation => '删除当前对话';
+
+  @override
+  String get aiChatClearAll => '清空全部对话';
+
+  @override
+  String get aiChatDeleteConfirmTitle => '删除当前对话？';
+
+  @override
+  String get aiChatDeleteConfirmBody => '只会删除本机上的对话和工具结果，不影响账本流水。';
+
+  @override
+  String get aiChatClearAllConfirmTitle => '清空全部对话？';
+
+  @override
+  String get aiChatClearAllConfirmBody => '只会删除本机上的 AI 对话，不影响账本、预算或同步数据。';
+
+  @override
+  String get aiChatEmptyTitle => '问问你的账本';
+
+  @override
+  String get aiChatEmptyBody => '金额和统计由本地数据计算。涉及记账时只会生成草稿，确认后才写入。';
+
+  @override
+  String get aiChatInputHint => '问支出、预算，或说“昨天午餐 38 元”';
+
+  @override
+  String get aiChatSend => '发送';
+
+  @override
+  String get aiChatThinking => '正在查询本地账本…';
+
+  @override
+  String get aiChatUnconfiguredTitle => '尚未配置模型';
+
+  @override
+  String get aiChatUnconfiguredBody => '配置模型和 API Key 后即可对话。记账、报表和同步不受影响。';
+
+  @override
+  String get aiChatOpenSettings => '去设置';
+
+  @override
+  String get aiChatQuickSummary => '总结本月支出';
+
+  @override
+  String get aiChatQuickTop => '找出金额最高的五笔支出';
+
+  @override
+  String get aiChatQuickBudget => '检查预算超支';
+
+  @override
+  String get aiChatQuickDraft => '帮我记一笔账';
+
+  @override
+  String get aiChatQuickReport => '继续分析这份报表';
+
+  @override
+  String get aiChatQuickReportTransactions => '具体是哪几笔支出';
+
+  @override
+  String get aiChatSourceTitle => '数据来源';
+
+  @override
+  String get aiChatViewTransactions => '查看相关流水';
+
+  @override
+  String get aiChatTransactionsTitle => '相关流水';
+
+  @override
+  String get aiChatDraftTitle => 'AI 记账草稿';
+
+  @override
+  String get aiChatDraftConfirm => '去确认并记账';
+
+  @override
+  String get aiChatDraftPending => '尚未写入账本，确认后会走正常记账与同步流程';
+
+  @override
+  String get aiChatPrivacy => '对话只保存在本机。发送给模型的只有问题、周期、金额、分类和截断备注，不含账本或设备 ID。';
+
+  @override
+  String get aiChatNoConversations => '还没有历史对话';
+
+  @override
+  String aiChatFailed(String error) {
+    return '对话失败：$error';
+  }
+
+  @override
+  String get aiChatDelete => '删除';
+
+  @override
+  String get aiChatAskReport => '询问这份报表';
+
+  @override
+  String get aiChatFollowUp => '继续追问';
+
+  @override
+  String get aiChatContextPeriod => '当前范围';
+
+  @override
+  String get aiChatContextReport => '报表上下文';
+
+  @override
+  String get aiChatContextInsight => '分析上下文';
+
+  @override
+  String get aiDraftQuickEntryTitle => '来自 AI 草稿，请核对后再保存';
+
+  @override
+  String get aiChatDraftAmount => '金额';
+
+  @override
+  String get aiChatDraftCategory => '分类';
+
+  @override
+  String get aiChatDraftAccount => '账户';
+
+  @override
+  String get aiChatActiveFilter => '正在按 AI 筛选流水';
+
+  @override
+  String get aiChatClearFilter => '清除筛选';
 }
