@@ -28,6 +28,7 @@
 | [021](./021-client-side-ai-insights.md) | 客户端 BYOK 调用模型生成消费总结 | Accepted |
 | [022](./022-client-i18n.md) | 客户端 gen-l10n，默认中文 | Accepted |
 | [023](./023-client-side-ai-ledger-modification.md) | 客户端 AI 生成修改计划并经确认写入账本 | Accepted |
+| [024](./024-ai-agent-autonomy-and-write-tools.md) | AI 代理自主执行与通用数据修改工具 | Accepted |
 
 ## 后端（ADR-BE）
 
