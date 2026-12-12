@@ -261,9 +261,9 @@ void main() {
     expect(client.requests, isEmpty);
   });
 
-  test('stops after six tool rounds', () async {
+  test('stops after twelve tool rounds', () async {
     client.completeHandler = (request) async {
-      if (client.requests.length < 7) {
+      if (client.requests.length < 13) {
         return const AiChatResult(
           text: '''
 {"type":"tool_request","tool":"get_period_summary","arguments":{"from":"2026-12-01","to":"2026-12-11"}}
@@ -281,13 +281,13 @@ void main() {
       settings: settings,
     );
 
-    expect(client.requests, hasLength(7));
-    expect(client.requests[6].systemPrompt, contains('工具额度已用完'));
+    expect(client.requests, hasLength(13));
+    expect(client.requests[12].systemPrompt, contains('工具额度已用完'));
     expect(result.structured.toolNames, ['get_period_summary']);
     final messages = await chats.messages(result.conversation.id);
     expect(
       messages.where((message) => message.role == ChatMessageRole.tool),
-      hasLength(6),
+      hasLength(12),
     );
   });
 
@@ -1002,5 +1002,118 @@ void main() {
     );
 
     expect(await ledger.watchSummariesSync(defaultBookId), hasLength(2));
+  });
+
+  test('autonomous mode resumes candidate selection and auto-executes',
+      () async {
+    await app.createExpense(
+      expenseAccountId: accountKeyFood(defaultBookId),
+      fundingAccountId: accountKeyCash(defaultBookId),
+      amountMinor: BigInt.from(3800),
+      description: '午餐',
+      occurredAt: DateTime(2026, 12, 10, 12).toUtc(),
+    );
+    await app.createExpense(
+      expenseAccountId: accountKeyFood(defaultBookId),
+      fundingAccountId: accountKeyCash(defaultBookId),
+      amountMinor: BigInt.from(3900),
+      description: '午餐',
+      occurredAt: DateTime(2026, 12, 10, 13).toUtc(),
+    );
+    final registry = ChatToolRegistry(
+      ledgerRepository: ledger,
+      budgetRepository: LocalBudgetRepository(db),
+      recurringRepository: LocalRecurringRepository(db),
+      bookId: defaultBookId,
+      planStore: plans,
+      clock: () => clock,
+    );
+    final executor = AiActionExecutor(
+      database: db,
+      ledgerRepository: ledger,
+      ledgerAppService: app,
+      planStore: plans,
+      bookId: defaultBookId,
+      budgetRepository: LocalBudgetRepository(db),
+      clock: () => clock,
+    );
+    final autonomous = ChatService(
+      chatRepository: chats,
+      chatClient: client,
+      toolRegistry: registry,
+      autoExecutePlan: (plan) async {
+        await executor.confirm(plan.id);
+        return (await plans.get(plan.id, bookId: defaultBookId))!;
+      },
+      clock: () => clock,
+    );
+    client.completeHandler = (request) async {
+      if (client.requests.length == 1) {
+        return const AiChatResult(
+          text: '''
+{"type":"tool_request","tool":"prepare_transaction_update","arguments":{"selector":{"from":"2026-12-10","to":"2026-12-10","keyword":"午餐"},"patch":{"amountYuan":"42.00"}}}
+''',
+        );
+      }
+      if (client.requests.length == 2) {
+        return const AiChatResult(
+          text: '{"type":"final","message":"找到两笔午餐，请选择。"}',
+        );
+      }
+      return const AiChatResult(
+        text: '{"type":"final","message":"请先选择候选交易。"}',
+      );
+    };
+
+    final first = await autonomous.sendMessage(
+      bookId: defaultBookId,
+      text: '把午餐改成 42 元',
+      settings: settings.copyWith(
+        chatExecutionMode: AiChatExecutionMode.autonomous,
+      ),
+    );
+    expect(first.structured.ambiguousCandidates, hasLength(2));
+    final candidate = first.structured.ambiguousCandidates.first;
+    registry.authorizeCandidate(
+      candidate.reference!,
+      conversationId: first.conversation.id,
+      tool: candidate.candidateTool!,
+    );
+    var resumedCalls = 0;
+    client.completeHandler = (request) async {
+      resumedCalls += 1;
+      if (resumedCalls == 1) {
+        return AiChatResult(
+          text: '''
+{"type":"tool_request","tool":"prepare_transaction_update","arguments":{"selector":{"candidateReference":"${candidate.reference}"},"patch":{"amountYuan":"42.00"}}}
+''',
+        );
+      }
+      return const AiChatResult(
+        text: '{"type":"final","message":"已修改所选交易。"}',
+      );
+    };
+
+    final second = await autonomous.sendMessage(
+      bookId: defaultBookId,
+      text: '使用 ${candidate.reference} 继续刚才的修改请求',
+      settings: settings.copyWith(
+        chatExecutionMode: AiChatExecutionMode.autonomous,
+      ),
+      conversationId: first.conversation.id,
+    );
+
+    expect(second.structured.actionPlanIds, isEmpty);
+    final transactions = await ledger.watchSummariesSync(defaultBookId);
+    expect(
+      transactions
+          .where((transaction) => transaction.amountMinor == BigInt.from(4200)),
+      hasLength(1),
+    );
+    expect(
+      transactions
+          .where((transaction) => transaction.amountMinor == BigInt.from(3800)),
+      hasLength(1),
+    );
   });
 }

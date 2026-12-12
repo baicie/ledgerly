@@ -270,6 +270,9 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
       AiDataEntity.category => l10n.aiActionEntityCategory,
       AiDataEntity.account => l10n.aiActionEntityAccount,
       AiDataEntity.transaction => l10n.aiActionEntityTransaction,
+      AiDataEntity.recurringRule => l10n.aiActionEntityRecurringRule,
+      AiDataEntity.merchantRule => l10n.aiActionEntityMerchantRule,
+      AiDataEntity.attachment => l10n.aiActionEntityAttachment,
     };
     final mutationLabel = switch (operation.mutation) {
       AiDataMutation.create => l10n.aiActionMutationCreate,
@@ -336,6 +339,11 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
       'to_account_name' => l10n.aiActionDataFieldToAccount,
       'description' => l10n.aiActionDataFieldDescription,
       'occurred_at' => l10n.aiActionDataFieldDate,
+      'day_of_month' => l10n.aiActionDataFieldDayOfMonth,
+      'active' => l10n.aiActionDataFieldActive,
+      'needles' => l10n.aiActionDataFieldNeedles,
+      'file_name' => l10n.aiActionDataFieldFileName,
+      'created_at' => l10n.aiActionDataFieldCreatedAt,
       _ => change.field,
     };
     if (mutation == AiDataMutation.create) {
@@ -448,26 +456,32 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
   String _confirmLabel(AiActionPlan plan, AppLocalizations l10n) {
     return switch (plan.type) {
       AiActionType.deleteTransaction ||
-      AiActionType.deleteBudget =>
+      AiActionType.deleteBudget ||
+      AiActionType.deleteRecurringRule ||
+      AiActionType.deleteMerchantRule ||
+      AiActionType.deleteAttachment =>
         l10n.aiActionPlanConfirmDelete,
       AiActionType.batchUpdateTransaction =>
         l10n.aiActionPlanConfirmBatch(plan.targetCount),
       AiActionType.createTransaction ||
       AiActionType.createBudget ||
       AiActionType.createCategory ||
-      AiActionType.createAccount =>
+      AiActionType.createAccount ||
+      AiActionType.createRecurringRule ||
+      AiActionType.createMerchantRule =>
         l10n.aiActionPlanConfirmCreate,
       AiActionType.updateTransaction ||
       AiActionType.updateBudget ||
       AiActionType.updateCategory ||
-      AiActionType.updateAccount =>
+      AiActionType.updateAccount ||
+      AiActionType.updateRecurringRule ||
+      AiActionType.updateMerchantRule =>
         l10n.aiActionPlanConfirmUpdate,
     };
   }
 
   IconData _planIcon(AiActionType type) {
-    if (type == AiActionType.deleteTransaction ||
-        type == AiActionType.deleteBudget) {
+    if (type.isDestructive) {
       return Icons.delete_outline;
     }
     if (type == AiActionType.createBudget ||
@@ -481,6 +495,15 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
     if (type == AiActionType.createAccount ||
         type == AiActionType.updateAccount) {
       return Icons.account_balance_wallet_outlined;
+    }
+    if (type.isRecurringRule) {
+      return Icons.repeat_rounded;
+    }
+    if (type.isMerchantRule) {
+      return Icons.storefront_outlined;
+    }
+    if (type == AiActionType.deleteAttachment) {
+      return Icons.attach_file_outlined;
     }
     return type == AiActionType.createTransaction
         ? Icons.add_card_outlined

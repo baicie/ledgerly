@@ -1,5 +1,8 @@
+import '../../application/merchant_classifier.dart';
+import '../../application/merchant_rule_store.dart';
 import '../../data/database.dart' show Account;
 import '../../data/ledger_repository.dart';
+import '../../data/local_attachment_repository.dart';
 import '../../data/local_budget_repository.dart';
 import '../../data/local_recurring_repository.dart';
 import '../../domain/default_categories.dart';
@@ -42,6 +45,8 @@ class ChatToolRegistry {
     required LocalRecurringRepository recurringRepository,
     required this.bookId,
     this.planStore,
+    this.merchantRuleStore,
+    this.attachmentRepository,
     this.budgetWritesEnabled = true,
     DateTime Function()? clock,
   })  : _ledger = ledgerRepository,
@@ -54,6 +59,8 @@ class ChatToolRegistry {
   final LocalRecurringRepository _recurring;
   final String bookId;
   final AiActionPlanStore? planStore;
+  final MerchantRuleStore? merchantRuleStore;
+  final LocalAttachmentRepository? attachmentRepository;
   final bool budgetWritesEnabled;
   final DateTime Function() _clock;
   final Map<String, _CandidateCacheEntry> _candidateCache = {};
@@ -64,10 +71,14 @@ class ChatToolRegistry {
     'get_budget_status',
     'get_account_balance',
     'list_recurring_rules',
+    'list_merchant_rules',
+    'list_attachments',
     'list_categories',
     'draft_transaction',
     'open_transactions',
     'prepare_transaction_create',
+    'prepare_split_expense_create',
+    'prepare_refund_create',
     'prepare_transaction_update',
     'prepare_transaction_delete',
     'prepare_budget_create',
@@ -77,6 +88,13 @@ class ChatToolRegistry {
     'prepare_category_update',
     'prepare_account_create',
     'prepare_account_update',
+    'prepare_recurring_rule_create',
+    'prepare_recurring_rule_update',
+    'prepare_recurring_rule_delete',
+    'prepare_merchant_rule_create',
+    'prepare_merchant_rule_update',
+    'prepare_merchant_rule_delete',
+    'prepare_attachment_delete',
   };
 
   void authorizeCandidate(
@@ -116,6 +134,10 @@ class ChatToolRegistry {
         return _accountBalances(arguments);
       case 'list_recurring_rules':
         return _recurringRules(arguments);
+      case 'list_merchant_rules':
+        return _merchantRules(arguments);
+      case 'list_attachments':
+        return _attachments(arguments);
       case 'list_categories':
         return _categories(arguments);
       case 'draft_transaction':
@@ -124,6 +146,10 @@ class ChatToolRegistry {
         return _openTransactions(arguments);
       case 'prepare_transaction_create':
         return _prepareTransactionCreate(arguments, conversationId, turnId);
+      case 'prepare_split_expense_create':
+        return _prepareSplitExpenseCreate(arguments, conversationId, turnId);
+      case 'prepare_refund_create':
+        return _prepareRefundCreate(arguments, conversationId, turnId);
       case 'prepare_transaction_update':
         return _prepareTransactionUpdate(arguments, conversationId);
       case 'prepare_transaction_delete':
@@ -142,6 +168,44 @@ class ChatToolRegistry {
         return _prepareAccountCreate(arguments, conversationId, turnId);
       case 'prepare_account_update':
         return _prepareAccountUpdate(arguments, conversationId, turnId);
+      case 'prepare_recurring_rule_create':
+        return _prepareRecurringRuleCreate(
+          arguments,
+          conversationId,
+          turnId,
+        );
+      case 'prepare_recurring_rule_update':
+        return _prepareRecurringRuleUpdate(
+          arguments,
+          conversationId,
+          turnId,
+        );
+      case 'prepare_recurring_rule_delete':
+        return _prepareRecurringRuleDelete(
+          arguments,
+          conversationId,
+          turnId,
+        );
+      case 'prepare_merchant_rule_create':
+        return _prepareMerchantRuleCreate(
+          arguments,
+          conversationId,
+          turnId,
+        );
+      case 'prepare_merchant_rule_update':
+        return _prepareMerchantRuleUpdate(
+          arguments,
+          conversationId,
+          turnId,
+        );
+      case 'prepare_merchant_rule_delete':
+        return _prepareMerchantRuleDelete(
+          arguments,
+          conversationId,
+          turnId,
+        );
+      case 'prepare_attachment_delete':
+        return _prepareAttachmentDelete(arguments, conversationId, turnId);
     }
     throw ChatToolException('不支持的工具：$tool');
   }
@@ -310,14 +374,18 @@ class ChatToolRegistry {
     final maximum = _parseOptionalYuanMinor(arguments['maxAmountYuan']);
     final limit = _parseLimit(arguments['limit']);
 
-    var transactions = range == null
-        ? await _ledger.watchSummariesSync(bookId)
-        : await _ledger.watchSummariesSync(
-            bookId,
-            monthStart: range.startUtc,
-            monthEnd: range.endExclusiveUtc,
-          );
-    transactions = [
+    final needsPostFilter = categoryQuery != null ||
+        kind != null ||
+        minimum != null ||
+        maximum != null;
+    final transactions = await _ledger.listTransactionSummaries(
+      bookId,
+      start: range?.startUtc,
+      end: range?.endExclusiveUtc,
+      keyword: keyword,
+      limit: needsPostFilter ? null : limit,
+    );
+    final filtered = [
       for (final transaction in transactions)
         if ((categoryQuery == null ||
                 _matchesCategoryQuery(transaction, categoryQuery, accounts)) &&
@@ -327,11 +395,19 @@ class ChatToolRegistry {
             (maximum == null || transaction.amountMinor <= maximum))
           transaction,
     ];
-    transactions.sort(
+    filtered.sort(
       (left, right) => right.occurredAt.compareTo(left.occurredAt),
     );
-    final totalCount = transactions.length;
-    final selected = transactions.take(limit).toList();
+    final totalCount = needsPostFilter
+        ? filtered.length
+        : await _ledger.countTransactionSummaries(
+            bookId,
+            start: range?.startUtc,
+            end: range?.endExclusiveUtc,
+            keyword: keyword,
+          );
+    final selected =
+        (needsPostFilter ? filtered : transactions).take(limit).toList();
     final total = selected.fold<BigInt>(
       BigInt.zero,
       (sum, transaction) =>
@@ -543,6 +619,94 @@ class ChatToolRegistry {
           'rule_count': rules.length,
           'active_count': activeCount,
           'rules': rows,
+        },
+      ),
+      sources: [source],
+    );
+  }
+
+  Future<ChatToolExecution> _merchantRules(
+    Map<String, dynamic> arguments,
+  ) async {
+    final store = merchantRuleStore;
+    if (store == null) {
+      throw const ChatToolException('商户规则存储尚未配置。');
+    }
+    final rules = await store.load();
+    final accounts = await _ledger.listAccounts(bookId);
+    final accountsByKey = <String, Account>{};
+    for (final account in accounts) {
+      final separator = account.id.indexOf(':');
+      if (separator > 0) {
+        accountsByKey[account.id.substring(separator + 1)] = account;
+      }
+    }
+    final rows = [
+      for (final rule in rules)
+        {
+          'category': _categoryLabel(
+            accountsByKey[rule.categoryKey]?.name,
+          ),
+          'needles': rule.needles,
+        },
+    ];
+    final source = ChatSource(
+      tool: 'list_merchant_rules',
+      title: '商户规则',
+      facts: [
+        ChatFact(label: '自定义规则', value: '${rules.length} 项'),
+        ChatFact(label: '内置规则', value: '${defaultMerchantRules.length} 项'),
+      ],
+    );
+    return ChatToolExecution(
+      observation: ChatToolObservation(
+        tool: 'list_merchant_rules',
+        arguments: arguments,
+        result: {
+          'custom_rule_count': rules.length,
+          'built_in_rule_count': defaultMerchantRules.length,
+          'rules': rows,
+        },
+      ),
+      sources: [source],
+    );
+  }
+
+  Future<ChatToolExecution> _attachments(
+    Map<String, dynamic> arguments,
+  ) async {
+    final repository = attachmentRepository;
+    if (repository == null) {
+      throw const ChatToolException('附件存储尚未配置。');
+    }
+    final transactionId = _stringArg(arguments['transactionId']);
+    final attachments = await repository.list(
+      bookId: bookId,
+      transactionId: transactionId,
+    );
+    final rows = [
+      for (final attachment in attachments)
+        {
+          'file_name': attachment.fileName,
+          'mime': attachment.mime,
+          'created_at': _dateOnly(attachment.createdAt.toLocal()),
+          'upload_status': attachment.cloudUploadStatus.name,
+        },
+    ];
+    final source = ChatSource(
+      tool: 'list_attachments',
+      title: '附件',
+      facts: [
+        ChatFact(label: '数量', value: '${attachments.length} 个'),
+      ],
+    );
+    return ChatToolExecution(
+      observation: ChatToolObservation(
+        tool: 'list_attachments',
+        arguments: arguments,
+        result: {
+          'attachment_count': attachments.length,
+          'attachments': rows,
         },
       ),
       sources: [source],
@@ -803,6 +967,193 @@ class ChatToolRegistry {
     );
     return _dataPlanExecution(
       tool: 'prepare_transaction_create',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareSplitExpenseCreate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final amountText =
+        _stringArg(arguments['amountYuan']) ?? _stringArg(arguments['amount']);
+    if (amountText != null) {
+      throw const ChatToolException(
+        '拆分支出请为每个分类分别提供金额，不要传总金额。',
+      );
+    }
+    final occurredAt = _optionalDate(arguments['occurredAt']) ??
+        DateTime(_clock().year, _clock().month, _clock().day);
+    final description = _truncate(
+      _stringArg(arguments['description']) ?? 'AI 拆分支出',
+      120,
+    );
+    final fundingName = _stringArg(arguments['accountName']) ??
+        _stringArg(arguments['fundingAccountName']);
+    if (fundingName == null) {
+      throw const ChatToolException('拆分支出需要付款账户。');
+    }
+    final rawSplits = arguments['splits'];
+    if (rawSplits is! List || rawSplits.length < 2) {
+      throw const ChatToolException('拆分支出至少需要两个分类分录。');
+    }
+    final accounts = await _ledger.listAccounts(bookId);
+    final funding = _matchUniqueAccount(
+      accounts.where(
+        (account) => account.type == 'asset' || account.type == 'liability',
+      ),
+      fundingName,
+    );
+    if (funding == null) {
+      throw ChatToolException('没有找到付款账户「$fundingName」。');
+    }
+    final splits = <Map<String, Object?>>[];
+    var total = BigInt.zero;
+    for (final raw in rawSplits) {
+      final split = _mapArg(raw, 'splits');
+      final categoryName = _stringArg(split['categoryName']);
+      if (categoryName == null) {
+        throw const ChatToolException('拆分明细缺少分类名称。');
+      }
+      final splitAmount = _parseRequiredYuanMinor(
+        _stringArg(split['amountYuan']) ?? '',
+      );
+      if (splitAmount <= BigInt.zero) {
+        throw const ChatToolException('拆分明细金额必须大于 0。');
+      }
+      final category = _matchUniqueAccount(
+        accounts.where((account) => account.type == 'expense'),
+        categoryName,
+        category: true,
+      );
+      if (category == null) {
+        throw ChatToolException('没有找到分类「$categoryName」。');
+      }
+      total += splitAmount;
+      splits.add({
+        'category_account_id': category.id,
+        'category_name': _categoryLabel(category.name),
+        'amount_minor': splitAmount.toString(),
+      });
+    }
+    final after = <String, Object?>{
+      'kind': 'split_expense',
+      'occurred_at': _dateOnly(occurredAt),
+      'amount_minor': total.toString(),
+      'description': description,
+      'account_id': funding.id,
+      'account_name': _accountLabel(funding),
+      'splits': splits,
+    };
+    final splitLabel = splits
+        .map(
+          (split) =>
+              '${split['category_name']} ¥${formatChatAmount(BigInt.parse(split['amount_minor']! as String))}',
+        )
+        .join(' + ');
+    final summary = '新建 ${_dateOnly(occurredAt)} 拆分支出 '
+        '¥${formatChatAmount(total)}：$splitLabel · ${_accountLabel(funding)}';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.createTransaction,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.transaction,
+          mutation: AiDataMutation.create,
+          summary: summary,
+          after: after,
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_split_expense_create',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareRefundCreate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final amountText =
+        _stringArg(arguments['amountYuan']) ?? _stringArg(arguments['amount']);
+    if (amountText == null) {
+      throw const ChatToolException('退款缺少金额。');
+    }
+    final amountMinor = _parseRequiredYuanMinor(amountText);
+    if (amountMinor <= BigInt.zero) {
+      throw const ChatToolException('金额必须大于 0。');
+    }
+    final occurredAt = _optionalDate(arguments['occurredAt']) ??
+        DateTime(_clock().year, _clock().month, _clock().day);
+    final description = _truncate(
+      _stringArg(arguments['description']) ?? 'AI 退款',
+      120,
+    );
+    final categoryName = _stringArg(arguments['categoryName']);
+    final accountName = _stringArg(arguments['accountName']);
+    if (categoryName == null || accountName == null) {
+      throw const ChatToolException('退款需要原支出分类和退款到账账户。');
+    }
+    final accounts = await _ledger.listAccounts(bookId);
+    final category = _matchUniqueAccount(
+      accounts.where((account) => account.type == 'expense'),
+      categoryName,
+      category: true,
+    );
+    final account = _matchUniqueAccount(
+      accounts.where(
+        (account) => account.type == 'asset' || account.type == 'liability',
+      ),
+      accountName,
+    );
+    if (category == null) {
+      throw ChatToolException('没有找到分类「$categoryName」。');
+    }
+    if (account == null) {
+      throw ChatToolException('没有找到退款账户「$accountName」。');
+    }
+    final after = <String, Object?>{
+      'kind': 'refund',
+      'occurred_at': _dateOnly(occurredAt),
+      'amount_minor': amountMinor.toString(),
+      'description': description,
+      'category_account_id': category.id,
+      'category_name': _categoryLabel(category.name),
+      'account_id': account.id,
+      'account_name': _accountLabel(account),
+    };
+    final summary = '新建 ${_dateOnly(occurredAt)} 退款 '
+        '¥${formatChatAmount(amountMinor)}：'
+        '${_categoryLabel(category.name)} → ${_accountLabel(account)}';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.createTransaction,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.transaction,
+          mutation: AiDataMutation.create,
+          summary: summary,
+          after: after,
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_refund_create',
       arguments: arguments,
       plan: plan,
     );
@@ -1314,6 +1665,755 @@ class ChatToolRegistry {
     );
   }
 
+  Future<ChatToolExecution> _prepareRecurringRuleCreate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final kind =
+        _parseKind(arguments['kind']) ?? TransactionSummaryKind.expense;
+    if (kind != TransactionSummaryKind.expense &&
+        kind != TransactionSummaryKind.income) {
+      throw const ChatToolException('周期记账只支持支出或收入。');
+    }
+    final amountText =
+        _stringArg(arguments['amountYuan']) ?? _stringArg(arguments['amount']);
+    if (amountText == null) {
+      throw const ChatToolException('周期记账缺少金额。');
+    }
+    final amountMinor = _parseRequiredYuanMinor(amountText);
+    if (amountMinor <= BigInt.zero) {
+      throw const ChatToolException('金额必须大于 0。');
+    }
+    final day = _requiredDayOfMonth(arguments['dayOfMonth']);
+    final accounts = await _ledger.listAccounts(bookId);
+    final category = _resolveRecurringCategory(
+      accounts,
+      kind,
+      arguments['categoryName'],
+    );
+    final account = _resolveRecurringAccount(
+      accounts,
+      arguments['accountName'],
+    );
+    final name = _recurringNameArg(
+      arguments['name'],
+      fallback: '每月${_categoryLabel(category.name)}',
+    );
+    final summary = '新增周期记账「$name」：每月 $day 日 '
+        '${formatChatAmount(amountMinor)} 元，'
+        '${_categoryLabel(category.name)} · ${_accountLabel(account)}';
+    final after = _recurringAfter(
+      name: name,
+      kind: kind.name,
+      amountMinor: amountMinor,
+      category: category,
+      account: account,
+      dayOfMonth: day,
+      active: true,
+    );
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.createRecurringRule,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.recurringRule,
+          mutation: AiDataMutation.create,
+          summary: summary,
+          after: after,
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_recurring_rule_create',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareRecurringRuleUpdate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final rawPatch = _mapArg(arguments['patch'], 'patch');
+    const allowed = {
+      'name',
+      'amountYuan',
+      'deltaYuan',
+      'categoryName',
+      'accountName',
+      'dayOfMonth',
+      'active',
+    };
+    final unknown =
+        rawPatch.keys.where((key) => !allowed.contains(key)).toList();
+    if (unknown.isNotEmpty) {
+      throw ChatToolException('不支持的周期记账修改字段：${unknown.join('、')}');
+    }
+    if (rawPatch.isEmpty) {
+      throw const ChatToolException('周期记账修改没有可执行字段。');
+    }
+    final rules = await _recurring.list(bookId);
+    final target = _findRecurringTarget(selector, rules);
+    final accounts = await _ledger.listAccounts(bookId);
+    final byId = {for (final account in accounts) account.id: account};
+    final targetCategory = byId[target.categoryAccountId];
+    final targetAccount = byId[target.accountId];
+    if (targetCategory == null || targetAccount == null) {
+      throw const ChatToolException('周期记账引用的分类或账户已不存在。');
+    }
+    var name = target.name;
+    var amountMinor = target.amountMinor;
+    var day = target.dayOfMonth;
+    var active = target.active;
+    var category = targetCategory;
+    var account = targetAccount;
+    if (rawPatch.containsKey('name')) {
+      name = _recurringNameArg(rawPatch['name'], fallback: target.name);
+    }
+    if (rawPatch.containsKey('amountYuan')) {
+      amountMinor = _parseRequiredYuanMinor(
+        _stringArg(rawPatch['amountYuan']) ?? '',
+      );
+    }
+    if (rawPatch.containsKey('deltaYuan')) {
+      final delta = _parseRequiredYuanMinor(
+        _stringArg(rawPatch['deltaYuan']) ?? '',
+      );
+      amountMinor += delta;
+    }
+    if (amountMinor <= BigInt.zero) {
+      throw const ChatToolException('周期记账金额必须大于 0。');
+    }
+    if (rawPatch.containsKey('dayOfMonth')) {
+      day = _requiredDayOfMonth(rawPatch['dayOfMonth']);
+    }
+    if (rawPatch.containsKey('active')) {
+      active = _boolArg(rawPatch['active']);
+    }
+    if (rawPatch.containsKey('categoryName')) {
+      category = _resolveRecurringCategory(
+        accounts,
+        TransactionSummaryKind.values.firstWhere(
+          (value) => value.name == target.kind,
+          orElse: () => TransactionSummaryKind.expense,
+        ),
+        rawPatch['categoryName'],
+      );
+    }
+    if (rawPatch.containsKey('accountName')) {
+      account = _resolveRecurringAccount(accounts, rawPatch['accountName']);
+    }
+    final before = _recurringAfter(
+      name: target.name,
+      kind: target.kind,
+      amountMinor: target.amountMinor,
+      category: targetCategory,
+      account: targetAccount,
+      dayOfMonth: target.dayOfMonth,
+      active: target.active,
+    );
+    final after = _recurringAfter(
+      name: name,
+      kind: target.kind,
+      amountMinor: amountMinor,
+      category: category,
+      account: account,
+      dayOfMonth: day,
+      active: active,
+    );
+    if (_mapsEqual(before, after)) {
+      throw const ChatToolException('周期记账修改内容与当前一致。');
+    }
+    final summary = '修改周期记账「${target.name}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.updateRecurringRule,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.recurringRule,
+          mutation: AiDataMutation.update,
+          targetId: target.id,
+          summary: summary,
+          before: before,
+          after: after,
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_recurring_rule_update',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareRecurringRuleDelete(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final rules = await _recurring.list(bookId);
+    final target = _findRecurringTarget(selector, rules);
+    final accounts = await _ledger.listAccounts(bookId);
+    final byId = {for (final account in accounts) account.id: account};
+    final category = byId[target.categoryAccountId];
+    final account = byId[target.accountId];
+    if (category == null || account == null) {
+      throw const ChatToolException('周期记账引用的分类或账户已不存在。');
+    }
+    final before = _recurringAfter(
+      name: target.name,
+      kind: target.kind,
+      amountMinor: target.amountMinor,
+      category: category,
+      account: account,
+      dayOfMonth: target.dayOfMonth,
+      active: target.active,
+    );
+    final summary = '删除周期记账「${target.name}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.deleteRecurringRule,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.recurringRule,
+          mutation: AiDataMutation.delete,
+          targetId: target.id,
+          summary: summary,
+          before: before,
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_recurring_rule_delete',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareMerchantRuleCreate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final merchantStore = merchantRuleStore;
+    if (merchantStore == null) {
+      throw const ChatToolException('商户规则存储尚未配置。');
+    }
+    final needles = _needlesArg(
+      arguments['needles'] ?? arguments['needle'],
+    );
+    final accounts = await _ledger.listAccounts(bookId);
+    final category = _resolveMerchantCategory(accounts, arguments);
+    final categoryKey = _categoryKeyForAccount(category);
+    final existing = await merchantStore.load();
+    if (existing.any(
+      (rule) => rule.needles.any(
+        (needle) => needles.any(
+          (next) => _normalize(needle) == _normalize(next),
+        ),
+      ),
+    )) {
+      throw ChatToolException(
+        '商户关键词「${needles.first}」已有自定义规则。',
+      );
+    }
+    final summary = '新增商户规则：包含「${needles.join('、')}」时归为'
+        '「${_categoryLabel(category.name)}」';
+    final id = _ledger.newId();
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.createMerchantRule,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.merchantRule,
+          mutation: AiDataMutation.create,
+          targetId: id,
+          summary: summary,
+          after: {
+            'category_key': categoryKey,
+            'category_name': _categoryLabel(category.name),
+            'needles': needles,
+          },
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_merchant_rule_create',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareMerchantRuleUpdate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final merchantStore = merchantRuleStore;
+    if (merchantStore == null) {
+      throw const ChatToolException('商户规则存储尚未配置。');
+    }
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final rawPatch = _mapArg(arguments['patch'], 'patch');
+    const allowed = {'needles', 'needle', 'categoryName'};
+    final unknown =
+        rawPatch.keys.where((key) => !allowed.contains(key)).toList();
+    if (unknown.isNotEmpty) {
+      throw ChatToolException('不支持的商户规则修改字段：${unknown.join('、')}');
+    }
+    if (rawPatch.isEmpty) {
+      throw const ChatToolException('商户规则修改没有可执行字段。');
+    }
+    final rules = await merchantStore.load();
+    final target = _findMerchantRuleTarget(selector, rules);
+    final accounts = await _ledger.listAccounts(bookId);
+    final currentCategory =
+        _accountForCategoryKey(accounts, target.categoryKey);
+    if (currentCategory == null) {
+      throw const ChatToolException('商户规则关联的分类已不存在。');
+    }
+    var needles = target.needles;
+    var category = currentCategory;
+    if (rawPatch.containsKey('needles') || rawPatch.containsKey('needle')) {
+      needles = _needlesArg(
+        rawPatch['needles'] ?? rawPatch['needle'],
+      );
+    }
+    if (rawPatch.containsKey('categoryName')) {
+      category = _resolveMerchantCategory(
+        accounts,
+        {...rawPatch, 'type': currentCategory.type},
+      );
+    }
+    final before = {
+      'category_key': target.categoryKey,
+      'category_name': _categoryLabel(currentCategory.name),
+      'needles': target.needles,
+    };
+    final after = {
+      'category_key': _categoryKeyForAccount(category),
+      'category_name': _categoryLabel(category.name),
+      'needles': needles,
+    };
+    if (_mapsEqual(before, after)) {
+      throw const ChatToolException('商户规则修改内容与当前一致。');
+    }
+    final summary = '修改商户规则：包含「${needles.join('、')}」时归为'
+        '「${_categoryLabel(category.name)}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.updateMerchantRule,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.merchantRule,
+          mutation: AiDataMutation.update,
+          targetId: target.id,
+          summary: summary,
+          before: before,
+          after: after,
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_merchant_rule_update',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareMerchantRuleDelete(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final merchantStore = merchantRuleStore;
+    if (merchantStore == null) {
+      throw const ChatToolException('商户规则存储尚未配置。');
+    }
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final rules = await merchantStore.load();
+    final target = _findMerchantRuleTarget(selector, rules);
+    final accounts = await _ledger.listAccounts(bookId);
+    final category = _accountForCategoryKey(accounts, target.categoryKey);
+    if (category == null) {
+      throw const ChatToolException('商户规则关联的分类已不存在。');
+    }
+    final before = {
+      'category_key': target.categoryKey,
+      'category_name': _categoryLabel(category.name),
+      'needles': target.needles,
+    };
+    final summary = '删除商户规则：包含「${target.needles.join('、')}」的自动分类';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.deleteMerchantRule,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.merchantRule,
+          mutation: AiDataMutation.delete,
+          targetId: target.id,
+          summary: summary,
+          before: before,
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_merchant_rule_delete',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareAttachmentDelete(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final repository = attachmentRepository;
+    if (repository == null) {
+      throw const ChatToolException('附件存储尚未配置。');
+    }
+    final fileName =
+        _stringArg(arguments['fileName']) ?? _stringArg(arguments['name']);
+    if (fileName == null) {
+      throw const ChatToolException('请指定要删除的附件文件名。');
+    }
+    final attachments = await repository.list(bookId: bookId);
+    final normalized = _normalize(fileName);
+    final exact = [
+      for (final attachment in attachments)
+        if (_normalize(attachment.fileName) == normalized) attachment,
+    ];
+    final matches = exact.isNotEmpty
+        ? exact
+        : [
+            for (final attachment in attachments)
+              if (_normalize(attachment.fileName).contains(normalized))
+                attachment,
+          ];
+    if (matches.isEmpty) {
+      throw ChatToolException('没有找到附件「$fileName」。');
+    }
+    if (matches.length > 1) {
+      throw ChatToolException(
+        '找到多个匹配的附件，请使用完整文件名：'
+        '${matches.map((attachment) => attachment.fileName).join('、')}',
+      );
+    }
+    final target = matches.single;
+    final summary = '删除附件「${target.fileName}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.deleteAttachment,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.attachment,
+          mutation: AiDataMutation.delete,
+          targetId: target.id,
+          summary: summary,
+          before: {
+            'file_name': target.fileName,
+            'mime': target.mime,
+            'created_at': _dateOnly(target.createdAt.toLocal()),
+          },
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_attachment_delete',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Map<String, Object?> _recurringAfter({
+    required String name,
+    required String kind,
+    required BigInt amountMinor,
+    required Account category,
+    required Account account,
+    required int dayOfMonth,
+    required bool active,
+  }) {
+    return {
+      'name': name,
+      'kind': kind,
+      'amount_minor': amountMinor.toString(),
+      'category_account_id': category.id,
+      'category_name': _categoryLabel(category.name),
+      'account_id': account.id,
+      'account_name': _accountLabel(account),
+      'day_of_month': dayOfMonth,
+      'active': active,
+    };
+  }
+
+  LocalRecurringRule _findRecurringTarget(
+    Map<String, dynamic> selector,
+    List<LocalRecurringRule> rules,
+  ) {
+    final query = _stringArg(selector['ruleName']) ??
+        _stringArg(selector['name']) ??
+        _stringArg(selector['recurringRuleName']);
+    if (query == null) {
+      throw const ChatToolException('请指定周期记账规则名称。');
+    }
+    final normalized = _normalize(query);
+    final exact = [
+      for (final rule in rules)
+        if (_normalize(rule.name) == normalized) rule,
+    ];
+    final matches = exact.isNotEmpty
+        ? exact
+        : [
+            for (final rule in rules)
+              if (_normalize(rule.name).contains(normalized)) rule,
+          ];
+    if (matches.isEmpty) {
+      throw ChatToolException('没有找到周期记账规则「$query」。');
+    }
+    if (matches.length > 1) {
+      throw ChatToolException(
+        '找到多个周期记账规则，请使用完整名称：'
+        '${matches.map((rule) => rule.name).join('、')}',
+      );
+    }
+    return matches.single;
+  }
+
+  Account _resolveRecurringCategory(
+    List<Account> accounts,
+    TransactionSummaryKind kind,
+    Object? rawName,
+  ) {
+    final name = _stringArg(rawName);
+    if (name == null) {
+      throw const ChatToolException('周期记账需要分类名称。');
+    }
+    final category = _matchUniqueAccount(
+      accounts.where((account) => account.type == kind.name),
+      name,
+      category: true,
+    );
+    if (category == null) {
+      throw ChatToolException('没有找到分类「$name」。');
+    }
+    return category;
+  }
+
+  Account _resolveRecurringAccount(
+    List<Account> accounts,
+    Object? rawName,
+  ) {
+    final name = _stringArg(rawName);
+    if (name == null) {
+      throw const ChatToolException('周期记账需要账户名称。');
+    }
+    final account = _matchUniqueAccount(
+      accounts.where(
+        (account) => account.type == 'asset' || account.type == 'liability',
+      ),
+      name,
+    );
+    if (account == null) {
+      throw ChatToolException('没有找到账户「$name」。');
+    }
+    return account;
+  }
+
+  int _requiredDayOfMonth(Object? raw) {
+    final day = int.tryParse(_stringArg(raw) ?? '');
+    if (day == null || day < 1 || day > 31) {
+      throw const ChatToolException('周期记账日期必须在 1 到 31 之间。');
+    }
+    return day;
+  }
+
+  String _recurringNameArg(Object? raw, {required String fallback}) {
+    final value = _stringArg(raw) ?? fallback;
+    if (value.isEmpty) {
+      throw const ChatToolException('周期记账名称不能为空。');
+    }
+    if (value.length > 40) {
+      throw const ChatToolException('周期记账名称不能超过 40 个字符。');
+    }
+    return value;
+  }
+
+  Account _resolveMerchantCategory(
+    List<Account> accounts,
+    Map<String, dynamic> arguments,
+  ) {
+    final name = _stringArg(arguments['categoryName']);
+    if (name == null) {
+      throw const ChatToolException('商户规则需要分类名称。');
+    }
+    final rawType = _stringArg(arguments['type']);
+    final type = rawType == 'income' ? 'income' : 'expense';
+    final category = _matchUniqueAccount(
+      accounts.where((account) => account.type == type),
+      name,
+      category: true,
+    );
+    if (category == null) {
+      throw ChatToolException('没有找到分类「$name」。');
+    }
+    return category;
+  }
+
+  Account? _accountForCategoryKey(
+    List<Account> accounts,
+    String categoryKey,
+  ) {
+    for (final account in accounts) {
+      final separator = account.id.indexOf(':');
+      if (separator <= 0) continue;
+      if (account.id.substring(separator + 1) == categoryKey) return account;
+    }
+    return null;
+  }
+
+  String _categoryKeyForAccount(Account category) {
+    final separator = category.id.indexOf(':');
+    if (separator <= 0 || separator == category.id.length - 1) {
+      throw const ChatToolException('分类标识无效。');
+    }
+    return category.id.substring(separator + 1);
+  }
+
+  List<String> _needlesArg(Object? raw) {
+    final values = <String>[];
+    if (raw is List) {
+      for (final item in raw) {
+        final text = _stringArg(item);
+        if (text != null) values.add(text);
+      }
+    } else {
+      final text = _stringArg(raw);
+      if (text != null) {
+        values.addAll(
+          text
+              .split(RegExp(r'[,，、;；]'))
+              .map((item) => item.trim())
+              .where((item) => item.isNotEmpty),
+        );
+      }
+    }
+    final unique = <String>[];
+    final seen = <String>{};
+    for (final value in values) {
+      final key = _normalize(value);
+      if (key.isEmpty || !seen.add(key)) continue;
+      unique.add(value);
+    }
+    if (unique.isEmpty) {
+      throw const ChatToolException('商户规则需要至少一个关键词。');
+    }
+    if (unique.length > 20) {
+      throw const ChatToolException('商户规则关键词最多 20 个。');
+    }
+    return unique;
+  }
+
+  MerchantRule _findMerchantRuleTarget(
+    Map<String, dynamic> selector,
+    List<MerchantRule> rules,
+  ) {
+    final query = _stringArg(selector['needle']) ??
+        _stringArg(selector['keyword']) ??
+        _stringArg(selector['ruleName']) ??
+        _stringArg(selector['name']);
+    if (query == null) {
+      throw const ChatToolException('请指定要修改的商户规则关键词。');
+    }
+    final normalized = _normalize(query);
+    final matches = [
+      for (final rule in rules)
+        if (rule.needles.any(
+          (needle) => _normalize(needle) == normalized,
+        ))
+          rule,
+    ];
+    final byName = matches.isNotEmpty
+        ? matches
+        : [
+            for (final rule in rules)
+              if (rule.needles.any(
+                (needle) => _normalize(needle).contains(normalized),
+              ))
+                rule,
+          ];
+    if (byName.isEmpty) {
+      throw ChatToolException('没有找到包含「$query」的商户规则。');
+    }
+    if (byName.length > 1) {
+      throw ChatToolException(
+        '找到多个匹配的商户规则，请使用更完整的关键词：'
+        '${byName.expand((rule) => rule.needles).join('、')}',
+      );
+    }
+    return byName.single;
+  }
+
+  bool _mapsEqual(Map<String, Object?> left, Map<String, Object?> right) {
+    if (left.length != right.length) return false;
+    for (final entry in left.entries) {
+      final rightValue = right[entry.key];
+      if (rightValue is List && entry.value is List) {
+        final rightList = rightValue.map((value) => value.toString()).toList();
+        final leftList =
+            (entry.value as List).map((value) => value.toString()).toList();
+        if (leftList.length != rightList.length ||
+            !Iterable.generate(leftList.length)
+                .every((index) => leftList[index] == rightList[index])) {
+          return false;
+        }
+      } else if (rightValue?.toString() != entry.value?.toString()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<ChatToolExecution> _prepareTransactionUpdate(
     Map<String, dynamic> arguments,
     String? conversationId,
@@ -1335,6 +2435,11 @@ class ChatToolRegistry {
 
     final accounts = await _ledger.listAccounts(bookId);
     if (targets.length > 1) {
+      if (targets.any(_isComplexTransaction)) {
+        throw const ChatToolException(
+          '多笔目标中包含拆分、退款或调整交易，不能批量修改；请单笔指定。',
+        );
+      }
       final categoryOnly =
           rawPatch.length == 1 && rawPatch.containsKey('categoryName');
       final kinds = targets.map((target) => target.kind).toSet();
@@ -1388,6 +2493,15 @@ class ChatToolRegistry {
       rawPatch: rawPatch,
       accounts: accounts,
     );
+    if (_isComplexTransaction(target) &&
+        (patch.amountMinor.isPresent ||
+            patch.categoryAccountId.isPresent ||
+            patch.accountId.isPresent ||
+            patch.toAccountId.isPresent)) {
+      throw const ChatToolException(
+        '该交易包含拆分、退款或调整分录，只支持修改日期和备注。',
+      );
+    }
     if (patch.isEmpty) {
       throw const ChatToolException('没有可执行的修改字段。');
     }
@@ -1783,9 +2897,7 @@ class ChatToolRegistry {
           );
     summaries = [
       for (final transaction in summaries)
-        if (transaction.kind != TransactionSummaryKind.adjustment &&
-            transaction.entryCount == 2 &&
-            (kind == null || transaction.kind == kind) &&
+        if ((kind == null || transaction.kind == kind) &&
             (amount == null || transaction.amountMinor == amount) &&
             (keyword == null || _matchesKeyword(transaction, keyword)) &&
             (category == null ||
@@ -1806,7 +2918,7 @@ class ChatToolRegistry {
         bookId: bookId,
         transactionId: summary.id,
       );
-      if (target != null && target.isAiEditable) result.add(target);
+      if (target != null) result.add(target);
     }
     return result;
   }
@@ -1995,6 +3107,12 @@ class ChatToolRegistry {
         next.categoryAccountId != target.categoryAccountId ||
         next.accountId != target.accountId ||
         next.toAccountId != target.toAccountId;
+  }
+
+  bool _isComplexTransaction(EditableTransaction target) {
+    return !target.isAiEditable ||
+        target.kind == TransactionSummaryKind.adjustment ||
+        target.entryCount != 2;
   }
 
   bool _matchesAccountQuery(

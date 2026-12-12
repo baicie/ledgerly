@@ -118,6 +118,24 @@ ORDER BY created_at DESC
     return [for (final row in rows) _map(row)];
   }
 
+  /// Load a single attachment scoped to [bookId]. Returns `null` when the
+  /// id does not exist in that book.
+  Future<LocalAttachmentRecord?> get({
+    required String id,
+    required String bookId,
+  }) async {
+    final rows = await _db.customSelect(
+      '''
+SELECT * FROM local_attachments
+WHERE id = ? AND book_id = ?
+LIMIT 1
+''',
+      variables: [Variable<String>(id), Variable<String>(bookId)],
+      readsFrom: {},
+    ).get();
+    return rows.isEmpty ? null : _map(rows.single);
+  }
+
   Future<LocalAttachmentRecord> insert({
     String? id,
     required String bookId,
@@ -158,6 +176,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?)
     return _db.customStatement(
       'DELETE FROM local_attachments WHERE id = ?',
       [id],
+    );
+  }
+
+  Future<void> deleteForBook({
+    required String id,
+    required String bookId,
+  }) {
+    return _db.customStatement(
+      'DELETE FROM local_attachments WHERE id = ? AND book_id = ?',
+      [id, bookId],
     );
   }
 

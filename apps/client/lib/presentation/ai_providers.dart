@@ -50,6 +50,8 @@ final chatToolRegistryProvider = Provider<ChatToolRegistry>((ref) {
     recurringRepository: ref.watch(localRecurringRepositoryProvider),
     bookId: ref.watch(selectedBookIdProvider),
     planStore: ref.watch(aiActionPlanStoreProvider),
+    merchantRuleStore: ref.watch(merchantRuleStoreProvider),
+    attachmentRepository: ref.watch(localAttachmentRepositoryProvider),
     budgetWritesEnabled: ref.watch(apiEndpointProvider) == null,
   );
 });
@@ -97,6 +99,9 @@ final aiActionExecutorProvider = Provider<AiActionExecutor>((ref) {
     planStore: ref.watch(aiActionPlanStoreProvider),
     bookId: ref.watch(selectedBookIdProvider),
     budgetRepository: ref.watch(localBudgetRepositoryProvider),
+    recurringRepository: ref.watch(localRecurringRepositoryProvider),
+    merchantRuleStore: ref.watch(merchantRuleStoreProvider),
+    attachmentRepository: ref.watch(localAttachmentRepositoryProvider),
     localBudgetWritesEnabled: ref.watch(apiEndpointProvider) == null,
   );
 });

@@ -1,7 +1,11 @@
 import '../../application/ledger_app_service.dart';
+import '../../application/merchant_classifier.dart';
+import '../../application/merchant_rule_store.dart';
 import '../../data/database.dart';
 import '../../data/ledger_repository.dart';
+import '../../data/local_attachment_repository.dart';
 import '../../data/local_budget_repository.dart';
+import '../../data/local_recurring_repository.dart';
 import 'action_plan.dart';
 import 'action_plan_store.dart';
 
@@ -13,6 +17,9 @@ class AiActionExecutor {
     required AiActionPlanStore planStore,
     required this.bookId,
     LocalBudgetRepository? budgetRepository,
+    LocalRecurringRepository? recurringRepository,
+    MerchantRuleStore? merchantRuleStore,
+    LocalAttachmentRepository? attachmentRepository,
     this.localBudgetWritesEnabled = true,
     DateTime Function()? clock,
   })  : _ledger = ledgerRepository,
@@ -20,6 +27,9 @@ class AiActionExecutor {
         _app = ledgerAppService,
         _plans = planStore,
         _budgets = budgetRepository,
+        _recurring = recurringRepository,
+        _merchantRules = merchantRuleStore,
+        _attachments = attachmentRepository,
         _clock = clock ?? DateTime.now;
 
   final AppDatabase _db;
@@ -27,9 +37,13 @@ class AiActionExecutor {
   final LedgerAppService _app;
   final AiActionPlanStore _plans;
   final LocalBudgetRepository? _budgets;
+  final LocalRecurringRepository? _recurring;
+  final MerchantRuleStore? _merchantRules;
+  final LocalAttachmentRepository? _attachments;
   final bool localBudgetWritesEnabled;
   final String bookId;
   final DateTime Function() _clock;
+  final List<String> _pendingAttachmentByteDeletes = [];
 
   Future<void> confirm(String planId) async {
     final plan = await _plans.get(planId, bookId: bookId);
@@ -77,6 +91,7 @@ class AiActionExecutor {
     }
 
     try {
+      _pendingAttachmentByteDeletes.clear();
       await _db.transaction(() async {
         switch (plan.type) {
           case AiActionType.deleteTransaction:
@@ -96,6 +111,16 @@ class AiActionExecutor {
           case AiActionType.createAccount:
           case AiActionType.updateAccount:
             await _executeAccount(plan);
+          case AiActionType.createRecurringRule:
+          case AiActionType.updateRecurringRule:
+          case AiActionType.deleteRecurringRule:
+            await _executeRecurringRule(plan);
+          case AiActionType.createMerchantRule:
+          case AiActionType.updateMerchantRule:
+          case AiActionType.deleteMerchantRule:
+            await _executeMerchantRule(plan);
+          case AiActionType.deleteAttachment:
+            await _executeAttachment(plan);
         }
         final applied = await _plans.markApplied(
           plan.id,
@@ -108,6 +133,14 @@ class AiActionExecutor {
           );
         }
       });
+      for (final relativePath in _pendingAttachmentByteDeletes) {
+        try {
+          await _attachments?.deleteBytes(relativePath);
+        } catch (_) {
+          // Metadata removal is the source of truth; orphan bytes are
+          // cleaned up by the attachment governance jobs.
+        }
+      }
     } on StaleTransactionException catch (error) {
       await _plans.markStale(
         plan.id,
@@ -141,6 +174,7 @@ class AiActionExecutor {
       );
       throw const AiActionException(message);
     }
+    _pendingAttachmentByteDeletes.clear();
   }
 
   Future<void> cancel(String planId) async {
@@ -240,6 +274,74 @@ class AiActionExecutor {
         await _app.createTransfer(
           fromAccountId: from.id,
           toAccountId: to.id,
+          amountMinor: amountMinor,
+          description: description,
+          occurredAt: occurredAt,
+          source: 'ai_agent',
+          clientEventId: plan.id,
+          sourceEventFingerprint: 'ai:${plan.bookId}:${plan.id}',
+        );
+      case 'split_expense':
+        final funding = accountsById[_requiredDataString(after, 'account_id')];
+        if (funding == null ||
+            (funding.type != 'asset' && funding.type != 'liability')) {
+          throw const AiActionException('拆分支出付款账户无效。', stale: true);
+        }
+        final rawSplits = after['splits'];
+        if (rawSplits is! List || rawSplits.length < 2) {
+          throw const AiActionException('拆分支出计划缺少至少两个分录。');
+        }
+        final splits = <({String expenseAccountId, BigInt amountMinor})>[];
+        for (final raw in rawSplits) {
+          if (raw is! Map) {
+            throw const AiActionException('拆分支出分录格式无效。');
+          }
+          final split = Map<String, Object?>.from(raw);
+          final category =
+              accountsById[_requiredDataString(split, 'category_account_id')];
+          final splitAmount = BigInt.tryParse(
+            split['amount_minor']?.toString() ?? '',
+          );
+          if (category == null || category.type != 'expense') {
+            throw const AiActionException(
+              '拆分支出分类已变化，请重新生成计划。',
+              stale: true,
+            );
+          }
+          if (splitAmount == null || splitAmount <= BigInt.zero) {
+            throw const AiActionException('拆分支出金额无效。');
+          }
+          splits.add((
+            expenseAccountId: category.id,
+            amountMinor: splitAmount,
+          ));
+        }
+        await _app.createSplitExpense(
+          fundingAccountId: funding.id,
+          splits: splits,
+          description: description,
+          occurredAt: occurredAt,
+          source: 'ai_agent',
+          clientEventId: plan.id,
+          sourceEventFingerprint: 'ai:${plan.bookId}:${plan.id}',
+        );
+      case 'refund':
+        final category =
+            accountsById[_requiredDataString(after, 'category_account_id')];
+        final account = accountsById[_requiredDataString(after, 'account_id')];
+        if (category == null || category.type != 'expense') {
+          throw const AiActionException(
+            '退款分类已变化，请重新生成计划。',
+            stale: true,
+          );
+        }
+        if (account == null ||
+            (account.type != 'asset' && account.type != 'liability')) {
+          throw const AiActionException('退款账户无效。', stale: true);
+        }
+        await _app.createRefund(
+          expenseAccountId: category.id,
+          refundToAccountId: account.id,
           amountMinor: amountMinor,
           description: description,
           occurredAt: occurredAt,
@@ -377,10 +479,19 @@ class AiActionExecutor {
         if (type != 'asset' && type != 'liability') {
           throw const AiActionException('账户类型必须为资产或负债。');
         }
-        await _app.createAccount(
-          name: _requiredDataString(after, 'name'),
-          type: type,
-        );
+        try {
+          await _app.createAccount(
+            name: _requiredDataString(after, 'name'),
+            type: type,
+          );
+        } on AccountNameConflictException catch (error) {
+          throw AiActionException(error.message, stale: true);
+        } on ArgumentError catch (error) {
+          throw AiActionException(
+            error.message?.toString() ?? '账户名称不合法。',
+            stale: true,
+          );
+        }
       case AiDataMutation.update:
         final existing = _findAccount(accounts, operation.targetId);
         if (existing == null ||
@@ -393,13 +504,301 @@ class AiActionExecutor {
             stale: true,
           );
         }
-        await _app.renameAccount(
-          accountId: existing.id,
-          name: _requiredDataString(after, 'name'),
-        );
+        try {
+          await _app.renameAccount(
+            accountId: existing.id,
+            name: _requiredDataString(after, 'name'),
+          );
+        } on AccountNameConflictException catch (error) {
+          throw AiActionException(error.message, stale: true);
+        } on ArgumentError catch (error) {
+          throw AiActionException(
+            error.message?.toString() ?? '账户名称不合法。',
+            stale: true,
+          );
+        }
       case AiDataMutation.delete:
         throw const AiActionException('暂不支持通过 AI 删除账户。');
     }
+  }
+
+  Future<void> _executeRecurringRule(AiActionPlan plan) async {
+    final recurring = _recurring;
+    if (recurring == null) {
+      throw const AiActionException('周期记账存储尚未配置。');
+    }
+    final operation = _singleDataOperation(plan, AiDataEntity.recurringRule);
+    final targetId = operation.targetId?.trim();
+    final after = operation.after;
+    final before = operation.before;
+    switch (operation.mutation) {
+      case AiDataMutation.create:
+        await _validateRecurringReferences(after);
+        await recurring.insert(
+          bookId: bookId,
+          name: _requiredDataString(after, 'name'),
+          kind: _recurringKind(after),
+          amountMinor: _requiredDataMinor(after, 'amount_minor'),
+          categoryAccountId: _requiredDataString(
+            after,
+            'category_account_id',
+          ),
+          accountId: _requiredDataString(after, 'account_id'),
+          dayOfMonth: _requiredDataDay(after),
+        );
+      case AiDataMutation.update:
+        final existing = await _requireRecurringRule(recurring, targetId);
+        _validateRecurringSnapshot(existing, before);
+        await _validateRecurringReferences(after);
+        await recurring.update(
+          id: existing.id,
+          bookId: bookId,
+          name: _requiredDataString(after, 'name'),
+          kind: _recurringKind(after),
+          amountMinor: _requiredDataMinor(after, 'amount_minor'),
+          categoryAccountId: _requiredDataString(
+            after,
+            'category_account_id',
+          ),
+          accountId: _requiredDataString(after, 'account_id'),
+          dayOfMonth: _requiredDataDay(after),
+          active: _dataBool(after['active']) ?? existing.active,
+        );
+      case AiDataMutation.delete:
+        final existing = await _requireRecurringRule(recurring, targetId);
+        _validateRecurringSnapshot(existing, before);
+        await recurring.deleteForBook(id: existing.id, bookId: bookId);
+    }
+  }
+
+  Future<void> _executeMerchantRule(AiActionPlan plan) async {
+    final store = _merchantRules;
+    if (store == null) {
+      throw const AiActionException('商户规则存储尚未配置。');
+    }
+    final operation = _singleDataOperation(plan, AiDataEntity.merchantRule);
+    final targetId = operation.targetId?.trim();
+    final after = operation.after;
+    final before = operation.before;
+    switch (operation.mutation) {
+      case AiDataMutation.create:
+        final rule = MerchantRule(
+          id: targetId?.isNotEmpty == true ? targetId : _ledger.newId(),
+          categoryKey: _requiredDataString(after, 'category_key'),
+          needles: _requiredStringList(after, 'needles'),
+        );
+        await store.add(rule);
+      case AiDataMutation.update:
+        final rules = await store.load();
+        final existing = _findMerchantRule(rules, targetId);
+        if (existing == null) {
+          throw const AiActionException(
+            '商户规则已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        _validateMerchantRuleSnapshot(existing, before);
+        await store.update(
+          MerchantRule(
+            id: existing.id,
+            categoryKey: _requiredDataString(after, 'category_key'),
+            needles: _requiredStringList(after, 'needles'),
+          ),
+        );
+      case AiDataMutation.delete:
+        final rules = await store.load();
+        final existing = _findMerchantRule(rules, targetId);
+        if (existing == null) {
+          throw const AiActionException(
+            '商户规则已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        _validateMerchantRuleSnapshot(existing, before);
+        await store.remove(existing.id!);
+    }
+  }
+
+  Future<void> _executeAttachment(AiActionPlan plan) async {
+    final attachments = _attachments;
+    if (attachments == null) {
+      throw const AiActionException('附件存储尚未配置。');
+    }
+    final operation = _singleDataOperation(plan, AiDataEntity.attachment);
+    if (operation.mutation != AiDataMutation.delete) {
+      throw const AiActionException('附件计划只支持删除。');
+    }
+    final targetId = operation.targetId?.trim();
+    if (targetId == null || targetId.isEmpty) {
+      throw const AiActionException('附件目标缺失。');
+    }
+    final existing = await attachments.get(id: targetId, bookId: bookId);
+    if (existing == null) {
+      throw const AiActionException(
+        '附件已不存在，请重新生成计划。',
+        stale: true,
+      );
+    }
+    if (operation.before['file_name']?.toString() != existing.fileName ||
+        operation.before['mime']?.toString() != existing.mime) {
+      throw const AiActionException(
+        '附件在预览后发生了变化，请重新生成计划。',
+        stale: true,
+      );
+    }
+    await attachments.deleteForBook(id: existing.id, bookId: bookId);
+    _pendingAttachmentByteDeletes.add(existing.relativePath);
+  }
+
+  Future<void> _validateRecurringReferences(
+    Map<String, Object?> after,
+  ) async {
+    final kind = _recurringKind(after);
+    final accounts = await _ledger.listAccounts(bookId);
+    final category = _findAccount(
+      accounts,
+      _requiredDataString(after, 'category_account_id'),
+    );
+    final account = _findAccount(
+      accounts,
+      _requiredDataString(after, 'account_id'),
+    );
+    if (category == null || category.type != kind) {
+      throw const AiActionException(
+        '周期记账分类已变化，请重新生成计划。',
+        stale: true,
+      );
+    }
+    if (account == null ||
+        (account.type != 'asset' && account.type != 'liability')) {
+      throw const AiActionException(
+        '周期记账账户已变化，请重新生成计划。',
+        stale: true,
+      );
+    }
+  }
+
+  Future<LocalRecurringRule> _requireRecurringRule(
+    LocalRecurringRepository recurring,
+    String? targetId,
+  ) async {
+    if (targetId == null || targetId.isEmpty) {
+      throw const AiActionException('周期记账目标缺失。');
+    }
+    final existing = await recurring.get(id: targetId, bookId: bookId);
+    if (existing == null) {
+      throw const AiActionException(
+        '周期记账规则已不存在，请重新生成计划。',
+        stale: true,
+      );
+    }
+    return existing;
+  }
+
+  void _validateRecurringSnapshot(
+    LocalRecurringRule current,
+    Map<String, Object?> before,
+  ) {
+    final amount = BigInt.tryParse(
+      before['amount_minor']?.toString() ?? '',
+    );
+    if (current.name != before['name']?.toString() ||
+        current.kind != before['kind']?.toString() ||
+        current.amountMinor != amount ||
+        current.categoryAccountId !=
+            before['category_account_id']?.toString() ||
+        current.accountId != before['account_id']?.toString() ||
+        current.dayOfMonth !=
+            int.tryParse(before['day_of_month']?.toString() ?? '') ||
+        current.active != (_dataBool(before['active']) ?? current.active)) {
+      throw const AiActionException(
+        '周期记账规则已变化，请重新生成计划。',
+        stale: true,
+      );
+    }
+  }
+
+  String _recurringKind(Map<String, Object?> data) {
+    final kind = _requiredDataString(data, 'kind');
+    if (kind != 'expense' && kind != 'income') {
+      throw const AiActionException('周期记账只支持支出或收入。');
+    }
+    return kind;
+  }
+
+  int _requiredDataDay(Map<String, Object?> data) {
+    final day = int.tryParse(data['day_of_month']?.toString() ?? '');
+    if (day == null || day < 1 || day > 31) {
+      throw const AiActionException('周期记账日期必须在 1 到 31 之间。');
+    }
+    return day;
+  }
+
+  List<String> _requiredStringList(
+    Map<String, Object?> data,
+    String key,
+  ) {
+    final raw = data[key];
+    if (raw is! List) {
+      throw AiActionException('数据修改计划缺少 $key。');
+    }
+    final values = [
+      for (final item in raw)
+        if (item?.toString().trim().isNotEmpty ?? false)
+          item!.toString().trim(),
+    ];
+    if (values.isEmpty) {
+      throw AiActionException('数据修改计划缺少 $key。');
+    }
+    return values;
+  }
+
+  MerchantRule? _findMerchantRule(List<MerchantRule> rules, String? id) {
+    if (id == null || id.isEmpty) return null;
+    for (final rule in rules) {
+      if (rule.id == id) return rule;
+    }
+    return null;
+  }
+
+  void _validateMerchantRuleSnapshot(
+    MerchantRule current,
+    Map<String, Object?> before,
+  ) {
+    final needles = before['needles'];
+    final expectedNeedles = needles is List
+        ? [
+            for (final item in needles)
+              if (item?.toString().trim().isNotEmpty ?? false)
+                item!.toString().trim(),
+          ]
+        : const <String>[];
+    if (current.categoryKey != before['category_key']?.toString() ||
+        !_sameStrings(current.needles, expectedNeedles)) {
+      throw const AiActionException(
+        '商户规则已变化，请重新生成计划。',
+        stale: true,
+      );
+    }
+  }
+
+  bool _sameStrings(List<String> left, List<String> right) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index += 1) {
+      if (left[index] != right[index]) return false;
+    }
+    return true;
+  }
+
+  bool? _dataBool(Object? value) {
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    final text = value?.toString().trim().toLowerCase();
+    return switch (text) {
+      'true' || '1' || 'yes' => true,
+      'false' || '0' || 'no' => false,
+      _ => null,
+    };
   }
 
   Future<void> _validateBudgetCategory(String categoryId) async {
@@ -508,8 +907,13 @@ class AiActionExecutor {
 
   Future<void> _executeUpdates(AiActionPlan plan) async {
     final updates = <AiResolvedTransactionUpdate>[];
+    final metadataUpdates = <AiResolvedTransactionUpdate>[];
     for (final operation in plan.operations) {
-      final current = await _readAndValidateOperation(plan, operation);
+      final current = await _readAndValidateOperation(
+        plan,
+        operation,
+        allowComplexEntries: true,
+      );
       final next = operation.patch.apply(current);
       if (current.kind != next.kind) {
         throw const AiActionException('AI 修改暂不支持改变交易类型。');
@@ -517,16 +921,45 @@ class AiActionExecutor {
       if (next.amountMinor <= BigInt.zero) {
         throw const AiActionException('金额必须大于 0。');
       }
-      updates.add(
-        AiResolvedTransactionUpdate(current: current, next: next),
+      final resolved =
+          AiResolvedTransactionUpdate(current: current, next: next);
+      final complex = !current.isAiEditable ||
+          current.kind == TransactionSummaryKind.adjustment ||
+          current.entryCount != 2;
+      if (!complex) {
+        updates.add(resolved);
+        continue;
+      }
+      final patch = operation.patch;
+      if (patch.amountMinor.isPresent ||
+          patch.categoryAccountId.isPresent ||
+          patch.accountId.isPresent ||
+          patch.toAccountId.isPresent) {
+        throw const AiActionException(
+          '该交易包含拆分、退款或调整分录，只支持修改日期和备注。',
+          stale: true,
+        );
+      }
+      metadataUpdates.add(resolved);
+    }
+    if (updates.isNotEmpty) {
+      await _app.updateTransactionsFromAi(updates);
+    }
+    for (final update in metadataUpdates) {
+      await _app.updateTransactionMetadataFromAi(
+        current: update.current,
+        next: update.next,
       );
     }
-    await _app.updateTransactionsFromAi(updates);
   }
 
   Future<void> _executeDelete(AiActionPlan plan) async {
     final operation = plan.operations.single;
-    final current = await _readAndValidateOperation(plan, operation);
+    final current = await _readAndValidateOperation(
+      plan,
+      operation,
+      allowComplexEntries: true,
+    );
     await _app.deleteTransactionFromAi(
       transactionId: current.id,
       baseVersion: current.version,
@@ -535,8 +968,9 @@ class AiActionExecutor {
 
   Future<EditableTransaction> _readAndValidateOperation(
     AiActionPlan plan,
-    AiTransactionOperation operation,
-  ) async {
+    AiTransactionOperation operation, {
+    bool allowComplexEntries = false,
+  }) async {
     final current = await _ledger.getEditableTransaction(
       bookId: bookId,
       transactionId: operation.transactionId,
@@ -544,9 +978,10 @@ class AiActionExecutor {
     if (current == null || current.deletedAt != null) {
       throw const AiActionException('交易已经不存在。', stale: true);
     }
-    if (!current.isAiEditable ||
-        current.kind == TransactionSummaryKind.adjustment ||
-        current.entryCount != 2) {
+    if (!allowComplexEntries &&
+        (!current.isAiEditable ||
+            current.kind == TransactionSummaryKind.adjustment ||
+            current.entryCount != 2)) {
       throw const AiActionException(
         '该交易包含拆分分录，暂不支持 AI 修改。',
         stale: true,

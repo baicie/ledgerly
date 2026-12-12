@@ -3169,6 +3169,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get aiActionEntityTransaction => '交易';
 
   @override
+  String get aiActionEntityRecurringRule => '周期记账规则';
+
+  @override
+  String get aiActionEntityMerchantRule => '商户规则';
+
+  @override
+  String get aiActionEntityAttachment => '附件';
+
+  @override
   String get aiActionMutationCreate => '新增';
 
   @override
@@ -3191,6 +3200,21 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get aiActionDataFieldType => '类型';
+
+  @override
+  String get aiActionDataFieldDayOfMonth => '每月日期';
+
+  @override
+  String get aiActionDataFieldActive => '状态';
+
+  @override
+  String get aiActionDataFieldNeedles => '关键词';
+
+  @override
+  String get aiActionDataFieldFileName => '文件名';
+
+  @override
+  String get aiActionDataFieldCreatedAt => '创建时间';
 
   @override
   String get aiActionDataFieldAccount => '账户';

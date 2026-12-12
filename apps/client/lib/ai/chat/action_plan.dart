@@ -12,7 +12,14 @@ enum AiActionType {
   createCategory,
   updateCategory,
   createAccount,
-  updateAccount;
+  updateAccount,
+  createRecurringRule,
+  updateRecurringRule,
+  deleteRecurringRule,
+  createMerchantRule,
+  updateMerchantRule,
+  deleteMerchantRule,
+  deleteAttachment;
 
   String get wireName => switch (this) {
         updateTransaction => 'update_transaction',
@@ -26,6 +33,13 @@ enum AiActionType {
         updateCategory => 'update_category',
         createAccount => 'create_account',
         updateAccount => 'update_account',
+        createRecurringRule => 'create_recurring_rule',
+        updateRecurringRule => 'update_recurring_rule',
+        deleteRecurringRule => 'delete_recurring_rule',
+        createMerchantRule => 'create_merchant_rule',
+        updateMerchantRule => 'update_merchant_rule',
+        deleteMerchantRule => 'delete_merchant_rule',
+        deleteAttachment => 'delete_attachment',
       };
 
   static AiActionType fromStorage(String? value) {
@@ -46,6 +60,13 @@ enum AiActionType {
       'update_category' || 'updateCategory' => updateCategory,
       'create_account' || 'createAccount' => createAccount,
       'update_account' || 'updateAccount' => updateAccount,
+      'create_recurring_rule' || 'createRecurringRule' => createRecurringRule,
+      'update_recurring_rule' || 'updateRecurringRule' => updateRecurringRule,
+      'delete_recurring_rule' || 'deleteRecurringRule' => deleteRecurringRule,
+      'create_merchant_rule' || 'createMerchantRule' => createMerchantRule,
+      'update_merchant_rule' || 'updateMerchantRule' => updateMerchantRule,
+      'delete_merchant_rule' || 'deleteMerchantRule' => deleteMerchantRule,
+      'delete_attachment' || 'deleteAttachment' => deleteAttachment,
       'update_transaction' || 'updateTransaction' => updateTransaction,
       _ => null,
     };
@@ -57,6 +78,23 @@ enum AiActionType {
   bool get isCategory => this == createCategory || this == updateCategory;
 
   bool get isAccount => this == createAccount || this == updateAccount;
+
+  bool get isRecurringRule =>
+      this == createRecurringRule ||
+      this == updateRecurringRule ||
+      this == deleteRecurringRule;
+
+  bool get isMerchantRule =>
+      this == createMerchantRule ||
+      this == updateMerchantRule ||
+      this == deleteMerchantRule;
+
+  bool get isDestructive =>
+      this == deleteTransaction ||
+      this == deleteBudget ||
+      this == deleteRecurringRule ||
+      this == deleteMerchantRule ||
+      this == deleteAttachment;
 }
 
 enum AiActionPlanStatus {
@@ -90,7 +128,10 @@ enum AiDataEntity {
   transaction,
   budget,
   category,
-  account;
+  account,
+  recurringRule,
+  merchantRule,
+  attachment;
 
   static AiDataEntity? tryParse(String? value) {
     for (final entity in values) {
@@ -812,11 +853,25 @@ bool _isDisplayedDataField(String key) {
     'to_account_name',
     'description',
     'occurred_at',
+    'day_of_month',
+    'active',
+    'needles',
+    'file_name',
+    'mime',
+    'created_at',
   }.contains(key);
 }
 
 String _displayDataValue(String key, Object? value) {
   if (value == null) return '（空）';
+  if (value is List) {
+    final items = [
+      for (final item in value)
+        if (item?.toString().trim().isNotEmpty ?? false)
+          item!.toString().trim(),
+    ];
+    return items.isEmpty ? '（空）' : items.join('、');
+  }
   final text = value.toString().trim();
   if (text.isEmpty) return '（空）';
   return switch (key) {
@@ -826,6 +881,12 @@ String _displayDataValue(String key, Object? value) {
         'expense' => '支出',
         'income' => '收入',
         'transfer' => '转账',
+        _ => text,
+      },
+    'day_of_month' => '每月 $text 日',
+    'active' => switch (text) {
+        'true' || '1' => '启用',
+        'false' || '0' => '停用',
         _ => text,
       },
     'type' => switch (text) {
@@ -873,6 +934,27 @@ bool _isPlanShapeValid(
         operation.mutation == AiDataMutation.create,
     AiActionType.updateAccount => operation.entity == AiDataEntity.account &&
         operation.mutation == AiDataMutation.update,
+    AiActionType.createRecurringRule =>
+      operation.entity == AiDataEntity.recurringRule &&
+          operation.mutation == AiDataMutation.create,
+    AiActionType.updateRecurringRule =>
+      operation.entity == AiDataEntity.recurringRule &&
+          operation.mutation == AiDataMutation.update,
+    AiActionType.deleteRecurringRule =>
+      operation.entity == AiDataEntity.recurringRule &&
+          operation.mutation == AiDataMutation.delete,
+    AiActionType.createMerchantRule =>
+      operation.entity == AiDataEntity.merchantRule &&
+          operation.mutation == AiDataMutation.create,
+    AiActionType.updateMerchantRule =>
+      operation.entity == AiDataEntity.merchantRule &&
+          operation.mutation == AiDataMutation.update,
+    AiActionType.deleteMerchantRule =>
+      operation.entity == AiDataEntity.merchantRule &&
+          operation.mutation == AiDataMutation.delete,
+    AiActionType.deleteAttachment =>
+      operation.entity == AiDataEntity.attachment &&
+          operation.mutation == AiDataMutation.delete,
     _ => false,
   };
 }

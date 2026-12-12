@@ -9,6 +9,7 @@ import 'chat_parser.dart';
 import 'chat_prompt.dart';
 import 'chat_repository.dart';
 import 'chat_tool_registry.dart';
+import 'turn_intent.dart';
 
 typedef AiAutoPlanExecutor = Future<AiActionPlan> Function(AiActionPlan plan);
 
@@ -18,7 +19,7 @@ class ChatService {
     required AiChatClient chatClient,
     required ChatToolRegistry toolRegistry,
     ChatContextBuilder? contextBuilder,
-    this.maxToolRounds = 6,
+    this.maxToolRounds = defaultChatToolRounds,
     this.autoExecutePlan,
     DateTime Function()? clock,
   })  : _chats = chatRepository,
@@ -68,6 +69,25 @@ class ChatService {
     );
 
     final history = await _chats.messages(conversation.id);
+    final intent = const TurnIntentClassifier().classify(
+      question: question,
+      history: [
+        for (final message in history)
+          TurnIntentHistoryEntry(
+            role: switch (message.role) {
+              ChatMessageRole.user => TurnIntentRole.user,
+              ChatMessageRole.assistant => TurnIntentRole.assistant,
+              ChatMessageRole.tool => TurnIntentRole.tool,
+            },
+            content: message.content,
+            hasAmbiguousCandidates:
+                message.structured.ambiguousCandidates.isNotEmpty,
+            hasActionPlanId: message.structured.actionPlanId != null ||
+                message.structured.actionPlanIds.isNotEmpty,
+          ),
+      ],
+    );
+    final actionPolicy = ActionPolicy(autonomous: settings.isAutonomous);
     final userMessage = await _chats.appendMessage(
       conversationId: conversation.id,
       role: ChatMessageRole.user,
@@ -240,10 +260,9 @@ class ChatService {
         if (settings.isAutonomous &&
             newlyPreparedPlan != null &&
             autoExecutePlan != null &&
-            _allowsAutonomousWrite(
-              question,
-              newlyPreparedPlan,
-              history: history,
+            actionPolicy.allowsAutoExecute(
+              intent,
+              _IntentPlanAdapter(newlyPreparedPlan),
             )) {
           final pendingPlan = newlyPreparedPlan;
           try {
@@ -536,212 +555,28 @@ class ChatService {
         lastTool == 'open_transactions';
   }
 
-  bool _allowsAutonomousWrite(
-    String question,
-    AiActionPlan plan, {
-    required List<ChatMessage> history,
-  }) {
-    var text = question.toLowerCase().trim();
-    final normalized = text.replaceAll(RegExp(r'[\s，。！!、,.]+'), '');
-    final continuation = _isAffirmativeReply(question) ||
-        const {'全部', '都改', '全改'}.contains(normalized);
-    if (continuation) {
-      String? previousUserText;
-      for (final message in history.reversed) {
-        if (message.role == ChatMessageRole.user) {
-          previousUserText = message.content;
-          break;
-        }
-      }
-      if (previousUserText != null) {
-        text = '${previousUserText.toLowerCase()} $text';
-      }
-    }
-    if (const [
-      '如果',
-      '假如',
-      '假设',
-      '若是',
-      '会怎样',
-      '会怎么样',
-      '哪些',
-      '哪个',
-      '是否',
-      '要不要',
-      '能不能',
-      '可不可以',
-      '怎么',
-      '如何',
-      '分析',
-      '建议',
-      '解释',
-      '说明',
-      '介绍',
-      '告诉我',
-      '限制',
-      '规定',
-      '要求',
-      '为什么',
-      '区别',
-      '含义',
-      '规则',
-      '教程',
-      '不要',
-      '不用',
-      '无需',
-      '不必',
-      '先别',
-      '暂时别',
-      '暂时不',
-      '暂时不要',
-      '先不要',
-      '先不',
-      '暂不',
-      '不要保存',
-      '不保存',
-      '不要执行',
-      '不执行',
-      '不要写入',
-      '不写入',
-      '别保存',
-      '别执行',
-      '别写入',
-      '别改',
-      '别删',
-      '别添加',
-      '别记录',
-      '看看',
-      '看一下',
-      '查一下',
-      '检查',
-      '影响',
-      '效果',
-      '步骤',
-      '注意事项',
-      '后果',
-      '什么',
-      '哪种',
-      '比较好',
-      "don't",
-      'do not',
-      'what if',
-      'which ',
-      'whether',
-      'how ',
-      'should ',
-      'would ',
-      'advice',
-      'analyze',
-      'analyse',
-    ].any(text.contains)) {
-      return false;
-    }
-    final writeVerbs =
-        r'(改|修改|删除|删掉|移除|新增|添加|创建|新建|建立|设置|调整|增加|提高|调高|记录|记一笔|记下|换成|转为|'
-        r'add|create|update|change|set|delete|remove|record|rename|increase)';
-    final hasWriteIntent = RegExp('^$writeVerbs').hasMatch(text) ||
-        RegExp('^(帮我|请|给我|把|将|直接)').hasMatch(text) &&
-            RegExp(writeVerbs).hasMatch(text) ||
-        RegExp(r'(我想|我要|需要|帮我|请|给我|把|将|直接).{0,40}' + writeVerbs)
-            .hasMatch(text) ||
-        text.contains('记一笔') ||
-        RegExp(
-          r'^(please\s+)?(add|create|update|change|set|delete|remove|record|rename|increase)\b',
-        ).hasMatch(text) ||
-        RegExp(
-          r'(please|can you|could you|i want to|i need to).{0,40}'
-          r'(add|create|update|change|set|delete|remove|record|rename|increase)\b',
-        ).hasMatch(text) ||
-        RegExp(r'(加|增加|提高|调高).{0,8}(预算|额度)').hasMatch(text) ||
-        RegExp(r'(预算|额度).{0,8}(加|增加|提高|调高)').hasMatch(text) ||
-        const {'全部', '都改', '全改'}.contains(normalized);
-    if (!hasWriteIntent) return false;
-    final destructive = plan.type == AiActionType.deleteTransaction ||
-        plan.type == AiActionType.deleteBudget;
-    if (destructive) return false;
-    if (plan.type.isBudget && !text.contains('预算')) return false;
-    if (plan.type.isCategory && !const ['分类', '种类'].any(text.contains)) {
-      return false;
-    }
-    if (plan.type.isAccount && !const ['账户', '账户名', '卡'].any(text.contains)) {
-      return false;
-    }
-    if (plan.type == AiActionType.createTransaction &&
-        !const [
-          '记一笔',
-          '记下',
-          '记录',
-          '新增',
-          '添加',
-          '新建',
-          '创建',
-          'add',
-          'record',
-          'create',
-        ].any(text.contains)) {
-      return false;
-    }
-    final transactionHints = const [
-      '元',
-      '¥',
-      '记一笔',
-      '记下',
-      '记录',
-      '支出',
-      '收入',
-      '交易',
-      '流水',
-      '午餐',
-      '晚餐',
-      '早餐',
-    ].any(text.contains);
-    final budgetAction = RegExp(
-          r'(改|修改|调整|增加|提高|调高|设置|新增|添加|创建|新建|删除|移除)'
-          r'.{0,12}(预算|额度)',
-        ).hasMatch(text) ||
-        RegExp(
-          r'(预算|额度).{0,12}'
-          r'(改|修改|调整|增加|提高|调高|设置|删除|移除)',
-        ).hasMatch(text);
-    if (plan.type == AiActionType.createTransaction &&
-        (text.contains('预算') || text.contains('额度'))) {
-      return false;
-    }
-    if (plan.type == AiActionType.createTransaction &&
-        (text.contains('分类') || text.contains('账户')) &&
-        !transactionHints) {
-      return false;
-    }
-    if ((plan.type == AiActionType.updateTransaction ||
-            plan.type == AiActionType.batchUpdateTransaction) &&
-        budgetAction) {
-      return false;
-    }
-    if ((plan.type == AiActionType.updateTransaction ||
-            plan.type == AiActionType.batchUpdateTransaction) &&
-        !const [
-          '改',
-          '修改',
-          '更新',
-          '调整',
-          '设置',
-          '换成',
-          'change',
-          'update',
-          'set',
-        ].any(text.contains)) {
-      return false;
-    }
-    if (plan.type == AiActionType.batchUpdateTransaction) {
-      return plan.targetCount <= 20;
-    }
-    return true;
-  }
-
   String _titleFrom(String value) {
     final compact = value.replaceAll(RegExp(r'\s+'), ' ').trim();
     final runes = compact.runes.toList();
     if (runes.length <= 24) return compact;
     return '${String.fromCharCodes(runes.take(24))}…';
   }
+}
+
+class _IntentPlanAdapter implements AiActionPlanLike {
+  const _IntentPlanAdapter(this.plan);
+
+  final AiActionPlan plan;
+
+  @override
+  String get typeWireName => plan.type.wireName;
+
+  @override
+  String get typeName => plan.type.name;
+
+  @override
+  int get targetCount => plan.targetCount;
+
+  @override
+  bool get isDestructive => plan.type.isDestructive;
 }

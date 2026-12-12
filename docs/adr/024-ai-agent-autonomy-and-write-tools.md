@@ -37,6 +37,9 @@ v0.0.23 已支持 AI 生成交易修改计划，但对话代理仍存在三个�
 
 若模型仍错误地请求许可，客户端最多纠正两次：在下一轮上下文中明确要求直接调用工具。
 
+> 后续修订（2026-12-12）：工具额度已从六轮提升至十二轮，集中定义在
+> `apps/client/lib/ai/chat/chat_prompt.dart` 的 `defaultChatToolRounds`，便于后续调整。
+
 ### 3. 两种执行模式
 
 新增 `AiChatExecutionMode`：

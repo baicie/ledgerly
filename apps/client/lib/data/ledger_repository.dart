@@ -25,6 +25,15 @@ class StaleTransactionException extends StateError {
   StaleTransactionException(super.message);
 }
 
+class AccountNameConflictException implements Exception {
+  AccountNameConflictException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 typedef DeviceIdLoader = Future<String> Function();
 
 class LedgerRepository {
@@ -225,6 +234,11 @@ class LedgerRepository {
     final currentDeviceId = await deviceId;
     final createdAt = DateTime.now().toUtc();
     await _db.transaction(() async {
+      await _ensureUniqueAccountName(
+        bookId: bookId,
+        type: type,
+        name: name,
+      );
       await _db.into(_db.accounts).insert(
             AccountsCompanion.insert(
               id: id,
@@ -261,6 +275,12 @@ class LedgerRepository {
           .getSingleOrNull();
       if (account == null) throw StateError('account not found');
 
+      await _ensureUniqueAccountName(
+        bookId: account.bookId,
+        type: account.type,
+        name: name,
+        excludingId: account.id,
+      );
       await (_db.update(_db.accounts)..where((table) => table.id.equals(id)))
           .write(AccountsCompanion(name: Value(name)));
       await _queueAccountMutation(
@@ -290,6 +310,12 @@ class LedgerRepository {
           .getSingleOrNull();
       if (account == null) throw StateError('account not found');
 
+      await _ensureUniqueAccountName(
+        bookId: account.bookId,
+        type: account.type,
+        name: name,
+        excludingId: account.id,
+      );
       await (_db.update(_db.accounts)..where((table) => table.id.equals(id)))
           .write(
         AccountsCompanion(
@@ -311,6 +337,32 @@ class LedgerRepository {
       );
     });
   }
+
+  Future<void> _ensureUniqueAccountName({
+    required String bookId,
+    required String type,
+    required String name,
+    String? excludingId,
+  }) async {
+    final comparisonKey = _accountComparisonKey(name);
+    final existing = await (_db.select(_db.accounts)
+          ..where(
+            (table) => table.bookId.equals(bookId) & table.type.equals(type),
+          ))
+        .get();
+    final duplicate = existing.any(
+      (account) =>
+          account.id != excludingId &&
+          _accountComparisonKey(account.name) == comparisonKey,
+    );
+    if (duplicate) {
+      throw AccountNameConflictException(
+        '账户名称“${name.trim()}”已存在',
+      );
+    }
+  }
+
+  String _accountComparisonKey(String name) => name.trim().toLowerCase();
 
   Future<void> _queueAccountMutation({
     required String mutationId,
@@ -381,31 +433,158 @@ class LedgerRepository {
     }
     query.orderBy([(t) => OrderingTerm.desc(t.occurredAt)]);
     final txs = await query.get();
-    final result = <TransactionSummary>[];
-    for (final tx in txs) {
-      final entries = await (_db.select(_db.transactionEntries)
-            ..where((e) => e.transactionId.equals(tx.id)))
-          .get();
-      final details = _summarizeTransaction(entries, accountsById);
-      result.add(
-        TransactionSummary(
-          id: tx.id,
-          occurredAt: tx.occurredAt,
-          description: tx.description,
-          entryCount: entries.length,
-          version: tx.version,
-          kind: details.kind,
-          amountMinor: details.amountMinor,
-          categoryName: details.categoryName,
-          accountName: details.accountName,
-          categoryAccountId: details.categoryAccountId,
-          accountId: details.accountId,
-          toAccountId: details.toAccountId,
-          source: tx.source,
+    return _summarizeTransactions(txs, accountsById);
+  }
+
+  Future<List<TransactionSummary>> listTransactionSummaries(
+    String bookId, {
+    DateTime? start,
+    DateTime? end,
+    String? keyword,
+    int? limit,
+  }) async {
+    if (limit != null && limit < 0) {
+      throw ArgumentError.value(limit, 'limit', 'limit must not be negative');
+    }
+    final query = _db.select(_db.transactions)
+      ..where(
+        (t) => _summaryFilter(
+          t,
+          bookId: bookId,
+          start: start,
+          end: end,
+          keyword: keyword,
+        ),
+      )
+      ..orderBy([
+        (t) => OrderingTerm.desc(t.occurredAt),
+        (t) => OrderingTerm.desc(t.id),
+      ]);
+    if (limit != null) query.limit(limit);
+    final txs = await query.get();
+    if (txs.isEmpty) return const [];
+    final accounts = await listAccounts(bookId);
+    final accountsById = {for (final account in accounts) account.id: account};
+    return _summarizeTransactions(txs, accountsById);
+  }
+
+  Future<int> countTransactionSummaries(
+    String bookId, {
+    DateTime? start,
+    DateTime? end,
+    String? keyword,
+  }) async {
+    final count = countAll();
+    final query = _db.selectOnly(_db.transactions)
+      ..addColumns([count])
+      ..where(
+        _summaryFilter(
+          _db.transactions,
+          bookId: bookId,
+          start: start,
+          end: end,
+          keyword: keyword,
         ),
       );
+    final row = await query.getSingle();
+    return row.read(count) ?? 0;
+  }
+
+  Expression<bool> _summaryFilter(
+    $TransactionsTable table, {
+    required String bookId,
+    DateTime? start,
+    DateTime? end,
+    String? keyword,
+  }) {
+    var filter = table.bookId.equals(bookId) & table.deletedAt.isNull();
+    if (start != null) {
+      filter = filter & table.occurredAt.isBiggerOrEqualValue(start);
     }
-    return result;
+    if (end != null) {
+      filter = filter & table.occurredAt.isSmallerThanValue(end);
+    }
+    final normalizedKeyword = keyword?.trim();
+    if (normalizedKeyword != null && normalizedKeyword.isNotEmpty) {
+      filter = filter & _keywordFilter(normalizedKeyword);
+    }
+    return filter;
+  }
+
+  Expression<bool> _keywordFilter(String keyword) {
+    final pattern = '%${_escapeLikePattern(keyword.toLowerCase())}%';
+    final accountMatch = existsQuery(
+      _db.selectOnly(_db.transactionEntries)
+        ..addColumns([_db.transactionEntries.id])
+        ..join([
+          innerJoin(
+            _db.accounts,
+            _db.accounts.id.equalsExp(_db.transactionEntries.accountId),
+          ),
+        ])
+        ..where(
+          _db.transactionEntries.transactionId.equalsExp(_db.transactions.id) &
+              _db.accounts.name.lower().like(pattern, escapeChar: r'\'),
+        ),
+    );
+    return _db.transactions.description
+            .lower()
+            .like(pattern, escapeChar: r'\') |
+        accountMatch;
+  }
+
+  String _escapeLikePattern(String value) => value
+      .replaceAll(r'\', r'\\')
+      .replaceAll('%', r'\%')
+      .replaceAll('_', r'\_');
+
+  Future<List<TransactionSummary>> _summarizeTransactions(
+    List<Transaction> txs,
+    Map<String, Account> accountsById,
+  ) async {
+    if (txs.isEmpty) return const [];
+    final entries = await (_db.select(_db.transactionEntries)
+          ..where(
+            (entry) =>
+                entry.transactionId.isIn(txs.map((tx) => tx.id).toList()),
+          )
+          ..orderBy([(entry) => OrderingTerm.asc(entry.entryIndex)]))
+        .get();
+    final entriesByTransaction = <String, List<TransactionEntry>>{};
+    for (final entry in entries) {
+      (entriesByTransaction[entry.transactionId] ??= []).add(entry);
+    }
+    return [
+      for (final tx in txs)
+        _toTransactionSummary(
+          tx,
+          entriesByTransaction[tx.id] ?? const [],
+          accountsById,
+        ),
+    ];
+  }
+
+  TransactionSummary _toTransactionSummary(
+    Transaction tx,
+    List<TransactionEntry> entries,
+    Map<String, Account> accountsById,
+  ) {
+    final details = _summarizeTransaction(entries, accountsById);
+    return TransactionSummary(
+      id: tx.id,
+      occurredAt: tx.occurredAt,
+      description: tx.description,
+      entryCount: entries.length,
+      version: tx.version,
+      kind: details.kind,
+      amountMinor: details.amountMinor,
+      categoryName: details.categoryName,
+      accountName: details.accountName,
+      categoryAccountId: details.categoryAccountId,
+      accountId: details.accountId,
+      toAccountId: details.toAccountId,
+      source: tx.source,
+    );
   }
 
   _TransactionDetails _summarizeTransaction(
@@ -687,6 +866,72 @@ class LedgerRepository {
     ]);
   }
 
+  Future<void> updateTransactionMetadataFromAi({
+    required String transactionId,
+    required String bookId,
+    required int baseVersion,
+    DateTime? occurredAt,
+    String? description,
+    bool updateDescription = false,
+  }) async {
+    final currentDeviceId = await deviceId;
+    await _db.transaction(() async {
+      final current = await (_db.select(_db.transactions)
+            ..where((table) => table.id.equals(transactionId)))
+          .getSingleOrNull();
+      if (current == null ||
+          current.bookId != bookId ||
+          current.deletedAt != null) {
+        throw StaleTransactionException('transaction not found');
+      }
+      if (current.version != baseVersion) {
+        throw StaleTransactionException(
+          'transaction changed; refresh before editing',
+        );
+      }
+
+      final nextOccurredAt = (occurredAt ?? current.occurredAt).toUtc();
+      final nextDescription =
+          updateDescription ? description : current.description;
+      await (_db.update(_db.transactions)
+            ..where((table) => table.id.equals(transactionId)))
+          .write(
+        TransactionsCompanion(
+          occurredAt: Value(nextOccurredAt),
+          description: Value(nextDescription),
+          version: Value(current.version + 1),
+        ),
+      );
+
+      final entries = await (_db.select(_db.transactionEntries)
+            ..where((entry) => entry.transactionId.equals(transactionId))
+            ..orderBy([(entry) => OrderingTerm.asc(entry.entryIndex)]))
+          .get();
+      final payloadJson = _transactionPayloadJson(
+        description: nextDescription,
+        occurredAt: nextOccurredAt,
+        source: current.source,
+        sourceEventFingerprint: current.sourceEventFingerprint,
+        entries: [
+          for (final entry in entries)
+            {
+              'accountId': entry.accountId,
+              'amountMinor': entry.amountMinor,
+              'currency': entry.currencyCode,
+            },
+        ],
+      );
+      await _queueOrMergeTransactionUpdate(
+        mutationId: newId(),
+        bookId: bookId,
+        deviceId: currentDeviceId,
+        transactionId: transactionId,
+        baseVersion: baseVersion,
+        payloadJson: payloadJson,
+      );
+    });
+  }
+
   Future<void> applyDomainTransactionBatch(
     List<DomainTransactionUpdate> updates,
   ) async {
@@ -753,27 +998,60 @@ class LedgerRepository {
             ),
           );
     }
-    final payloadJson = jsonEncode({
-      'description': tx.description,
-      'occurredAt': tx.occurredAt.toUtc().toIso8601String(),
-      'source': tx.source ?? current.source,
-      'sourceEventFingerprint':
+    final payloadJson = _transactionPayloadJson(
+      description: tx.description,
+      occurredAt: tx.occurredAt,
+      source: tx.source ?? current.source,
+      sourceEventFingerprint:
           tx.sourceEventFingerprint ?? current.sourceEventFingerprint,
-      'entries': tx.entries
-          .map(
-            (entry) => {
-              'accountId': entry.accountId.value,
-              'amountMinor': entry.amount.minorUnits.toString(),
-              'currency': entry.amount.currency.value,
-            },
-          )
-          .toList(),
+      entries: [
+        for (final entry in tx.entries)
+          {
+            'accountId': entry.accountId.value,
+            'amountMinor': entry.amount.minorUnits.toString(),
+            'currency': entry.amount.currency.value,
+          },
+      ],
+    );
+    await _queueOrMergeTransactionUpdate(
+      mutationId: update.mutationId,
+      bookId: tx.bookId.value,
+      deviceId: deviceId,
+      transactionId: tx.id.value,
+      baseVersion: update.baseVersion,
+      payloadJson: payloadJson,
+    );
+  }
+
+  String _transactionPayloadJson({
+    required String? description,
+    required DateTime occurredAt,
+    required String? source,
+    required String? sourceEventFingerprint,
+    required List<Map<String, Object?>> entries,
+  }) {
+    return jsonEncode({
+      'description': description,
+      'occurredAt': occurredAt.toUtc().toIso8601String(),
+      'source': source,
+      'sourceEventFingerprint': sourceEventFingerprint,
+      'entries': entries,
     });
+  }
+
+  Future<void> _queueOrMergeTransactionUpdate({
+    required String mutationId,
+    required String bookId,
+    required String deviceId,
+    required String transactionId,
+    required int baseVersion,
+    required String payloadJson,
+  }) async {
     final pendingCreate = await (_db.select(_db.pendingMutations)
           ..where(
             (mutation) =>
                 mutation.entityType.equals('transaction') &
-                mutation.entityId.equals(tx.id.value) &
+                mutation.entityId.equals(transactionId) &
                 mutation.operation.equals('create'),
           ))
         .getSingleOrNull();
@@ -785,13 +1063,13 @@ class LedgerRepository {
     } else {
       await _db.into(_db.pendingMutations).insert(
             PendingMutationsCompanion.insert(
-              mutationId: update.mutationId,
-              bookId: tx.bookId.value,
+              mutationId: mutationId,
+              bookId: bookId,
               deviceId: deviceId,
               entityType: 'transaction',
-              entityId: tx.id.value,
+              entityId: transactionId,
               operation: 'update',
-              baseVersion: update.baseVersion,
+              baseVersion: baseVersion,
               payloadJson: payloadJson,
               createdAt: DateTime.now().toUtc(),
             ),

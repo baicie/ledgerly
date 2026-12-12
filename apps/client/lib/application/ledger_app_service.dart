@@ -147,6 +147,140 @@ class LedgerAppService {
     );
   }
 
+  Future<void> createSplitExpense({
+    required String fundingAccountId,
+    required List<({String expenseAccountId, BigInt amountMinor})> splits,
+    String? description,
+    DateTime? occurredAt,
+    String? source,
+    String? clientEventId,
+    String? sourceEventFingerprint,
+  }) async {
+    if (splits.length < 2) {
+      throw ArgumentError.value(
+        splits,
+        'splits',
+        '拆分交易至少需要两个支出分录',
+      );
+    }
+    for (var index = 0; index < splits.length; index++) {
+      if (splits[index].amountMinor <= BigInt.zero) {
+        throw ArgumentError.value(
+          splits[index].amountMinor,
+          'splits[$index].amountMinor',
+          '金额必须大于 0',
+        );
+      }
+    }
+
+    final accounts = await _repo.listAccounts(bookId.value);
+    final accountsById = {for (final account in accounts) account.id: account};
+    final funding = _requireBalanceAccount(
+      accountsById,
+      fundingAccountId,
+      'fundingAccountId',
+      '资金账户不存在',
+    );
+    final domainSplits = <({domain.Account account, domain.Money amount})>[];
+    for (var index = 0; index < splits.length; index++) {
+      final split = splits[index];
+      final expense = _requireExpenseAccount(
+        accountsById,
+        split.expenseAccountId,
+        'splits[$index].expenseAccountId',
+        '支出账户不存在',
+      );
+      domainSplits.add(
+        (
+          account: _asDomain(expense),
+          amount: domain.Money(
+            minorUnits: split.amountMinor,
+            currency: domain.CurrencyCode.cny,
+          ),
+        ),
+      );
+    }
+
+    final mutationId =
+        _resolveMutationId(source: source, clientEventId: clientEventId);
+    final baseTx = factory.splitExpense(
+      id: domain.TransactionId(_repo.newId()),
+      bookId: bookId,
+      occurredAt: (occurredAt ?? DateTime.now()).toUtc(),
+      fundingAccount: _asDomain(funding),
+      splits: domainSplits,
+      description: description,
+    );
+    final tx = _withTransactionSource(
+      baseTx,
+      source: source,
+      sourceEventFingerprint: sourceEventFingerprint,
+    );
+    await _repo.saveDomainTransaction(
+      tx,
+      mutationId: mutationId,
+      sourceEventFingerprint: sourceEventFingerprint,
+    );
+  }
+
+  Future<void> createRefund({
+    required String expenseAccountId,
+    required String refundToAccountId,
+    required BigInt amountMinor,
+    String? description,
+    DateTime? occurredAt,
+    String? source,
+    String? clientEventId,
+    String? sourceEventFingerprint,
+  }) async {
+    if (amountMinor <= BigInt.zero) {
+      throw ArgumentError.value(
+        amountMinor,
+        'amountMinor',
+        '金额必须大于 0',
+      );
+    }
+
+    final accounts = await _repo.listAccounts(bookId.value);
+    final accountsById = {for (final account in accounts) account.id: account};
+    final expense = _requireExpenseAccount(
+      accountsById,
+      expenseAccountId,
+      'expenseAccountId',
+      '退款支出账户不存在',
+    );
+    final refundTo = _requireBalanceAccount(
+      accountsById,
+      refundToAccountId,
+      'refundToAccountId',
+      '退款目标账户不存在',
+    );
+    final mutationId =
+        _resolveMutationId(source: source, clientEventId: clientEventId);
+    final baseTx = factory.refundExpense(
+      id: domain.TransactionId(_repo.newId()),
+      bookId: bookId,
+      occurredAt: (occurredAt ?? DateTime.now()).toUtc(),
+      expenseAccount: _asDomain(expense),
+      refundToAccount: _asDomain(refundTo),
+      amount: domain.Money(
+        minorUnits: amountMinor,
+        currency: domain.CurrencyCode.cny,
+      ),
+      description: description,
+    );
+    final tx = _withTransactionSource(
+      baseTx,
+      source: source,
+      sourceEventFingerprint: sourceEventFingerprint,
+    );
+    await _repo.saveDomainTransaction(
+      tx,
+      mutationId: mutationId,
+      sourceEventFingerprint: sourceEventFingerprint,
+    );
+  }
+
   Future<void> updateExpense({
     required String transactionId,
     required DateTime occurredAt,
@@ -251,6 +385,44 @@ class LedgerAppService {
     return updateTransactionsFromAi([
       AiResolvedTransactionUpdate(current: current, next: next),
     ]);
+  }
+
+  Future<void> updateTransactionMetadataFromAi({
+    required EditableTransaction current,
+    required EditableTransaction next,
+  }) async {
+    if (current.id != next.id) {
+      throw StaleTransactionException('交易已变化，请重新生成计划。');
+    }
+    if (current.bookId != bookId.value || next.bookId != bookId.value) {
+      throw StaleTransactionException('交易不属于当前账本。');
+    }
+    if (current.kind != next.kind) {
+      throw StateError('AI 头字段修改暂不支持改变交易类型。');
+    }
+    if (current.amountMinor != next.amountMinor) {
+      throw StateError('AI 头字段修改暂不支持改变金额。');
+    }
+    if (current.categoryAccountId != next.categoryAccountId) {
+      throw StateError('AI 头字段修改暂不支持改变分类。');
+    }
+    if (current.accountId != next.accountId) {
+      throw StateError('AI 头字段修改暂不支持改变账户。');
+    }
+    if (current.toAccountId != next.toAccountId) {
+      throw StateError('AI 头字段修改暂不支持改变转入账户。');
+    }
+
+    final occurredAtChanged = current.occurredAt != next.occurredAt;
+    final descriptionChanged = current.description != next.description;
+    await _repo.updateTransactionMetadataFromAi(
+      transactionId: current.id,
+      bookId: bookId.value,
+      baseVersion: current.version,
+      occurredAt: occurredAtChanged ? next.occurredAt : null,
+      description: next.description,
+      updateDescription: descriptionChanged,
+    );
   }
 
   Future<void> updateTransactionsFromAi(
@@ -364,19 +536,33 @@ class LedgerAppService {
   Future<void> createAccount({
     required String name,
     required String type,
-  }) {
-    return _repo.createLocalAccount(
-      id: accountId(bookId.value, _repo.newId()),
-      bookId: bookId.value,
-      name: name,
-      type: type,
-    );
+  }) async {
+    final normalized = _normalizeAccountName(name);
+    try {
+      await _repo.createLocalAccount(
+        id: accountId(bookId.value, _repo.newId()),
+        bookId: bookId.value,
+        name: normalized,
+        type: type,
+      );
+    } on AccountNameConflictException catch (error) {
+      throw ArgumentError.value(name, 'name', error.message);
+    }
   }
 
   Future<void> renameAccount({
     required String accountId,
     required String name,
-  }) {
+  }) async {
+    final normalized = _normalizeAccountName(name);
+    try {
+      await _repo.renameLocalAccount(id: accountId, name: normalized);
+    } on AccountNameConflictException catch (error) {
+      throw ArgumentError.value(name, 'name', error.message);
+    }
+  }
+
+  String _normalizeAccountName(String name) {
     final normalized = name.trim();
     if (normalized.isEmpty) {
       throw ArgumentError.value(name, 'name', '账户名称不能为空');
@@ -384,7 +570,7 @@ class LedgerAppService {
     if (normalized.length > 40) {
       throw ArgumentError.value(name, 'name', '账户名称不能超过 40 个字符');
     }
-    return _repo.renameLocalAccount(id: accountId, name: normalized);
+    return normalized;
   }
 
   Future<void> createBudget({
@@ -470,13 +656,17 @@ class LedgerAppService {
       accounts: accounts,
     );
     final id = accountId(bookId.value, _repo.newId());
-    await _repo.createLocalAccount(
-      id: id,
-      bookId: bookId.value,
-      name: normalizedName,
-      type: type,
-      parentAccountId: parentCategoryId,
-    );
+    try {
+      await _repo.createLocalAccount(
+        id: id,
+        bookId: bookId.value,
+        name: normalizedName,
+        type: type,
+        parentAccountId: parentCategoryId,
+      );
+    } on AccountNameConflictException catch (error) {
+      throw CategoryValidationException(error.message);
+    }
     return id;
   }
 
@@ -541,11 +731,15 @@ class LedgerAppService {
       excludingId: category.id,
       accounts: accounts,
     );
-    await _repo.updateLocalCategory(
-      id: category.id,
-      name: normalizedName,
-      parentAccountId: parentCategoryId,
-    );
+    try {
+      await _repo.updateLocalCategory(
+        id: category.id,
+        name: normalizedName,
+        parentAccountId: parentCategoryId,
+      );
+    } on AccountNameConflictException catch (error) {
+      throw CategoryValidationException(error.message);
+    }
   }
 
   String _normalizeCategoryName(String name) {
@@ -711,6 +905,64 @@ class LedgerAppService {
       name: row.name,
       type: domain.AccountType.values.firstWhere((t) => t.name == row.type),
       currency: domain.CurrencyCode.parse(row.currencyCode),
+    );
+  }
+
+  Account _requireExpenseAccount(
+    Map<String, Account> accountsById,
+    String accountId,
+    String parameterName,
+    String missingMessage,
+  ) {
+    final account = accountsById[accountId];
+    if (account == null) {
+      throw ArgumentError.value(accountId, parameterName, missingMessage);
+    }
+    if (account.type != 'expense') {
+      throw ArgumentError.value(
+        accountId,
+        parameterName,
+        '账户必须是支出账户',
+      );
+    }
+    return account;
+  }
+
+  Account _requireBalanceAccount(
+    Map<String, Account> accountsById,
+    String accountId,
+    String parameterName,
+    String missingMessage,
+  ) {
+    final account = accountsById[accountId];
+    if (account == null) {
+      throw ArgumentError.value(accountId, parameterName, missingMessage);
+    }
+    if (account.type != 'asset' && account.type != 'liability') {
+      throw ArgumentError.value(
+        accountId,
+        parameterName,
+        '账户必须是资产或负债账户',
+      );
+    }
+    return account;
+  }
+
+  domain.LedgerTransaction _withTransactionSource(
+    domain.LedgerTransaction tx, {
+    String? source,
+    String? sourceEventFingerprint,
+  }) {
+    if (source == null && sourceEventFingerprint == null) return tx;
+    return domain.LedgerTransaction(
+      id: tx.id,
+      bookId: tx.bookId,
+      occurredAt: tx.occurredAt,
+      description: tx.description,
+      version: tx.version,
+      entries: tx.entries,
+      source: source,
+      sourceEventFingerprint: sourceEventFingerprint,
     );
   }
 }

@@ -46,6 +46,71 @@ void main() {
     ))!;
   }
 
+  Future<EditableTransaction> createSplitExpense() async {
+    final accounts = await ledger.listAccounts(defaultBookId);
+    domain.Account asDomain(Account account) {
+      return domain.Account(
+        id: domain.AccountId(account.id),
+        bookId: domain.BookId(account.bookId),
+        name: account.name,
+        type: switch (account.type) {
+          'asset' => domain.AccountType.asset,
+          'liability' => domain.AccountType.liability,
+          'expense' => domain.AccountType.expense,
+          'income' => domain.AccountType.income,
+          _ => throw StateError('unsupported account type ${account.type}'),
+        },
+        currency: domain.CurrencyCode.cny,
+      );
+    }
+
+    final food = accounts.firstWhere(
+      (account) => account.id == accountKeyFood(defaultBookId),
+    );
+    final transport = accounts.firstWhere(
+      (account) => account.id == accountKeyTransport(defaultBookId),
+    );
+    final cash = accounts.firstWhere(
+      (account) => account.id == accountKeyCash(defaultBookId),
+    );
+    final tx = LedgerAppService.factory.splitExpense(
+      id: const domain.TransactionId('split-1'),
+      bookId: const domain.BookId(defaultBookId),
+      occurredAt: DateTime.utc(2026, 12, 10, 12),
+      fundingAccount: asDomain(cash),
+      splits: [
+        (
+          account: asDomain(food),
+          amount: domain.Money(
+            minorUnits: BigInt.from(2000),
+            currency: domain.CurrencyCode.cny,
+          ),
+        ),
+        (
+          account: asDomain(transport),
+          amount: domain.Money(
+            minorUnits: BigInt.from(1500),
+            currency: domain.CurrencyCode.cny,
+          ),
+        ),
+      ],
+      description: '超市与出行',
+    );
+    await ledger.saveDomainTransaction(tx, mutationId: 'split-create');
+    return (await ledger.getEditableTransaction(
+      bookId: defaultBookId,
+      transactionId: tx.id.value,
+    ))!;
+  }
+
+  Future<List<TransactionEntry>> loadEntries(String transactionId) async {
+    final entries = await (db.select(db.transactionEntries)
+          ..where((entry) => entry.transactionId.equals(transactionId)))
+        .get();
+    entries.sort((left, right) => left.entryIndex.compareTo(right.entryIndex));
+    return entries;
+  }
+
   test('editable transaction exposes local ids and display fields', () async {
     final current = await createExpense(
       description: '午餐',
@@ -103,6 +168,154 @@ void main() {
     expect(editable, isNotNull);
     expect(editable!.entryCount, 2);
     expect(editable.isAiEditable, isFalse);
+  });
+
+  test(
+      'metadata-only AI edit preserves split entries and merges pending create',
+      () async {
+    final current = await createSplitExpense();
+    expect(current.entryCount, 3);
+    expect(current.isAiEditable, isFalse);
+    final beforeEntries = await loadEntries(current.id);
+    expect(beforeEntries, hasLength(3));
+
+    final next = AiTransactionPatch(
+      occurredAt: PatchValue<DateTime>.present(
+        DateTime.utc(2026, 12, 11, 9),
+      ),
+      description: const PatchValue<String?>.present('拆分备注'),
+    ).apply(current);
+
+    await app.updateTransactionMetadataFromAi(current: current, next: next);
+
+    final updated = (await ledger.getEditableTransaction(
+      bookId: defaultBookId,
+      transactionId: current.id,
+    ))!;
+    expect(updated.version, current.version + 1);
+    expect(updated.occurredAt.toUtc(), DateTime.utc(2026, 12, 11, 9));
+    expect(updated.description, '拆分备注');
+    expect(updated.entryCount, 3);
+    expect(updated.amountMinor, current.amountMinor);
+    expect(updated.categoryAccountId, current.categoryAccountId);
+    expect(updated.accountId, current.accountId);
+    expect(updated.isAiEditable, isFalse);
+
+    final afterEntries = await loadEntries(current.id);
+    expect(afterEntries, hasLength(beforeEntries.length));
+    for (var index = 0; index < beforeEntries.length; index++) {
+      expect(afterEntries[index].id, beforeEntries[index].id);
+      expect(afterEntries[index].accountId, beforeEntries[index].accountId);
+      expect(afterEntries[index].amountMinor, beforeEntries[index].amountMinor);
+      expect(
+          afterEntries[index].currencyCode, beforeEntries[index].currencyCode);
+      expect(afterEntries[index].entryIndex, beforeEntries[index].entryIndex);
+    }
+
+    final pending = await ledger.listPending(defaultBookId);
+    expect(pending, hasLength(1));
+    expect(pending.single.operation, 'create');
+    expect(pending.single.entityId, current.id);
+    final payload = jsonDecode(pending.single.payloadJson) as Map;
+    expect(payload['description'], '拆分备注');
+    expect(
+      payload['occurredAt'],
+      DateTime.utc(2026, 12, 11, 9).toIso8601String(),
+    );
+    expect(payload['entries'], [
+      for (final entry in beforeEntries)
+        {
+          'accountId': entry.accountId,
+          'amountMinor': entry.amountMinor,
+          'currency': entry.currencyCode,
+        },
+    ]);
+  });
+
+  test('metadata-only AI edit queues an update without a pending create',
+      () async {
+    final current = await createSplitExpense();
+    for (final mutation in await ledger.listPending(defaultBookId)) {
+      await ledger.removePending(mutation.mutationId);
+    }
+    final next = const AiTransactionPatch(
+      description: PatchValue<String?>.present('同步后的备注'),
+    ).apply(current);
+
+    await app.updateTransactionMetadataFromAi(current: current, next: next);
+
+    final pending = await ledger.listPending(defaultBookId);
+    expect(pending, hasLength(1));
+    expect(pending.single.operation, 'update');
+    expect(pending.single.entityId, current.id);
+    expect(pending.single.baseVersion, current.version);
+    final payload = jsonDecode(pending.single.payloadJson) as Map;
+    expect(payload['description'], '同步后的备注');
+    expect(payload['entries'], hasLength(3));
+  });
+
+  test('metadata-only AI edit rejects stale versions', () async {
+    final current = await createSplitExpense();
+    final firstNext = const AiTransactionPatch(
+      description: PatchValue<String?>.present('第一次修改'),
+    ).apply(current);
+    await app.updateTransactionMetadataFromAi(
+      current: current,
+      next: firstNext,
+    );
+
+    final staleNext = const AiTransactionPatch(
+      description: PatchValue<String?>.present('过期修改'),
+    ).apply(current);
+    await expectLater(
+      app.updateTransactionMetadataFromAi(
+        current: current,
+        next: staleNext,
+      ),
+      throwsA(isA<StaleTransactionException>()),
+    );
+
+    final unchanged = (await ledger.getEditableTransaction(
+      bookId: defaultBookId,
+      transactionId: current.id,
+    ))!;
+    expect(unchanged.version, current.version + 1);
+    expect(unchanged.description, '第一次修改');
+    expect(await loadEntries(current.id), hasLength(3));
+  });
+
+  test('metadata-only AI edit rejects structural changes', () async {
+    final current = await createSplitExpense();
+    final invalidPatches = [
+      AiTransactionPatch(
+        amountMinor:
+            PatchValue<BigInt>.present(current.amountMinor + BigInt.one),
+      ).apply(current),
+      const AiTransactionPatch(
+        categoryAccountId: PatchValue<String>.present('other-category'),
+      ).apply(current),
+      const AiTransactionPatch(
+        accountId: PatchValue<String>.present('other-account'),
+      ).apply(current),
+      const AiTransactionPatch(
+        toAccountId: PatchValue<String>.present('other-target'),
+      ).apply(current),
+    ];
+
+    for (final next in invalidPatches) {
+      await expectLater(
+        app.updateTransactionMetadataFromAi(current: current, next: next),
+        throwsA(isA<StateError>()),
+      );
+    }
+
+    final unchanged = (await ledger.getEditableTransaction(
+      bookId: defaultBookId,
+      transactionId: current.id,
+    ))!;
+    expect(unchanged.version, current.version);
+    expect(unchanged.amountMinor, current.amountMinor);
+    expect(await loadEntries(current.id), hasLength(3));
   });
 
   test('AI batch update is atomic and enters the existing mutation queue',

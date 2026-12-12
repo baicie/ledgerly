@@ -52,6 +52,73 @@ void main() {
       expect(await store.load(), equals([ruleA, ruleB]));
     });
 
+    test('getById returns the matching rule or null', () async {
+      final store = MerchantRuleStore();
+      const ruleA = MerchantRule(
+        id: 'a',
+        categoryKey: 'acc_food',
+        needles: ['咖啡'],
+      );
+      const ruleB = MerchantRule(
+        id: 'b',
+        categoryKey: 'acc_shopping',
+        needles: ['便利店'],
+      );
+      await store.save([ruleA, ruleB]);
+
+      expect(await store.getById('b'), equals(ruleB));
+      expect(await store.getById('missing'), isNull);
+    });
+
+    test('update replaces a rule in place and persists', () async {
+      final store = MerchantRuleStore();
+      const ruleA = MerchantRule(
+        id: 'a',
+        categoryKey: 'acc_food',
+        needles: ['咖啡'],
+      );
+      const ruleB = MerchantRule(
+        id: 'b',
+        categoryKey: 'acc_shopping',
+        needles: ['便利店'],
+      );
+      const ruleC = MerchantRule(
+        id: 'c',
+        categoryKey: 'acc_travel',
+        needles: ['地铁'],
+      );
+      const updatedB = MerchantRule(
+        id: 'b',
+        categoryKey: 'acc_food',
+        needles: ['便利店', '超市'],
+      );
+      await store.save([ruleA, ruleB, ruleC]);
+
+      final result = await store.update(updatedB);
+
+      expect(result, equals([ruleA, updatedB, ruleC]));
+      expect(await store.load(), equals([ruleA, updatedB, ruleC]));
+    });
+
+    test('update throws StateError for an unknown id and changes nothing',
+        () async {
+      final store = MerchantRuleStore();
+      const ruleA = MerchantRule(
+        id: 'a',
+        categoryKey: 'acc_food',
+        needles: ['咖啡'],
+      );
+      const missing = MerchantRule(
+        id: 'missing',
+        categoryKey: 'acc_food',
+        needles: ['奶茶'],
+      );
+      await store.save([ruleA]);
+
+      await expectLater(store.update(missing), throwsStateError);
+      expect(await store.load(), equals([ruleA]));
+    });
+
     test('remove drops the matching id and persists', () async {
       final store = MerchantRuleStore();
       const ruleA = MerchantRule(

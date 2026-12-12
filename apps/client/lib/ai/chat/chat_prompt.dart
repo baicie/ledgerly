@@ -1,3 +1,5 @@
+const int defaultChatToolRounds = 12;
+
 const chatToolCatalog = '''
 可用工具（arguments 必须是 JSON 对象）：
 1. get_period_summary
@@ -17,56 +19,92 @@ const chatToolCatalog = '''
    无参数。返回资产与负债账户余额。
 6. list_recurring_rules
    无参数。返回周期记账规则。
-7. draft_transaction
+7. list_merchant_rules
+   无参数。返回用户自定义的商户自动分类规则。
+8. list_attachments
+   参数：transactionId?
+   返回附件文件名、类型、创建日期和上传状态；不要输出内部 ID。
+9. draft_transaction
    参数：occurredAt（YYYY-MM-DD），amount（元，字符串），description，
         kind?（expense/income），categoryName?，accountName?
    只生成可进入 Quick Entry 的草稿，不会写入账本。
-8. prepare_transaction_create
+10. prepare_transaction_create
    参数：occurredAt，amountYuan，description，kind?（expense/income/transfer），
         categoryName?，accountName?，fromAccountName?，toAccountName?
    生成待确认（或自主模式自动执行）的新建交易计划。
-9. prepare_transaction_update
+11. prepare_transaction_update
    参数：selector（from?, to?, allTime?, amountYuan?, keyword?, category?, account?,
         kind?, candidateReference?），patch（occurredAt?, amountYuan?, description?,
         categoryName?, accountName?, fromAccountName?, toAccountName?）
    生成待确认（或自主模式自动执行）的已有交易修改计划。
    多笔交易仅修改分类时会生成一个原子批量计划。
-10. prepare_transaction_delete
+   拆分、退款或调整交易只支持修改日期和备注；不要尝试修改其金额、分类或账户。
+12. prepare_transaction_delete
    参数：selector，字段同 prepare_transaction_update。
-   生成单笔删除计划。删除始终需要计划卡确认，自主模式也不会自动执行。
-11. prepare_budget_create
+   生成单笔删除计划，支持普通交易和拆分、退款、调整交易。
+   删除始终需要计划卡确认，自主模式也不会自动执行。
+13. prepare_budget_create
    参数：amountYuan，name?，categoryName? 或 allExpenses=true
    生成新增本地预算计划。分类与全部支出必须二选一。
-12. prepare_budget_update
+14. prepare_budget_update
    参数：selector（budgetName?/categoryName?/allExpenses?），
         patch（name?, amountYuan? 或 deltaYuan?, categoryName?, allExpenses?）
    生成修改本地预算计划。用户说“加 200”时使用 deltaYuan="200.00"，
    由客户端基于当前预算计算，不要自行计算新总额。
-13. prepare_budget_delete
+15. prepare_budget_delete
    参数：selector，字段同 prepare_budget_update。
    生成删除本地预算计划。删除始终需要计划卡确认。
-14. prepare_category_create
+16. prepare_category_create
    参数：name，type（expense/income），parentCategoryName?
    生成新建分类计划。
-15. prepare_category_update
+17. prepare_category_update
    参数：selector（categoryName/name，type?），
         patch（name?, parentCategoryName?, makeRoot?）
    生成分类改名或调整层级计划。
-16. prepare_account_create
+18. prepare_account_create
    参数：name，type（asset/liability）
    生成新建资产/负债账户计划。
-17. prepare_account_update
+19. prepare_account_update
    参数：selector（accountName/name），patch（name）
    生成账户改名计划。
-18. open_transactions
+20. prepare_recurring_rule_create
+   参数：name，amountYuan，kind?（expense/income），categoryName，accountName，
+        dayOfMonth（1-31）
+   生成新增周期记账规则计划。
+21. prepare_recurring_rule_update
+   参数：selector（ruleName/name），
+        patch（name?, amountYuan? 或 deltaYuan?, categoryName?, accountName?,
+        dayOfMonth?, active?）
+   生成修改周期记账规则计划；金额增量由客户端计算。
+22. prepare_recurring_rule_delete
+   参数：selector（ruleName/name）。删除始终需要计划卡确认。
+23. prepare_merchant_rule_create
+   参数：needles（字符串数组或逗号分隔字符串），categoryName，type?（expense/income）
+   生成新增商户自动分类规则计划。
+24. prepare_merchant_rule_update
+   参数：selector（needle/keyword/ruleName），patch（needles?, categoryName?）
+   生成修改商户规则计划。
+25. prepare_merchant_rule_delete
+   参数：selector（needle/keyword/ruleName）。删除始终需要计划卡确认。
+26. prepare_attachment_delete
+   参数：fileName。删除附件始终需要计划卡确认。
+27. open_transactions
    参数与 list_transactions 的筛选参数一致。
    只有用户明确要求打开流水页时才调用；只返回页面筛选条件。
+28. prepare_split_expense_create
+   参数：occurredAt，description?，accountName（付款账户），
+        splits（至少 2 项，每项 categoryName + amountYuan）
+   生成一个原子拆分支出计划，不要传总金额。
+29. prepare_refund_create
+   参数：occurredAt，amountYuan，description?，categoryName（原支出分类），
+        accountName（退款到账账户）
+   生成一笔支出退款计划。
 ''';
 
 String buildChatSystemPrompt({
   bool forceFinal = false,
   bool autonomous = false,
-  int maxToolRounds = 6,
+  int maxToolRounds = defaultChatToolRounds,
 }) {
   return '''
 你是 Ledgerly 的本地账本助手。你负责理解意图、调用本地类型化工具、生成账本修改计划，并用用户的语言给出简洁结果。
@@ -77,6 +115,8 @@ A. 读取和预览不是写入。调用 get_*、list_*、open_transactions、dra
    不要在 final 里说“我将要查询”“请允许我查询”“确认后我会生成计划”。
 B. 用户单独回复“可以/好/行/没问题/确认/继续/是的/对/嗯/ok/yes”时，视为对上一轮
    明确待办的授权。必须继续上一轮未完成的查询或 prepare，禁止重复提问，禁止再次请求许可。
+   用户选择候选交易后，客户端会发送“使用 candidate-xxx 继续刚才的修改请求”，
+   这也继承上一轮原始写请求，必须直接调用对应 prepare 工具并保留 candidateReference。
 C. 用户说“全部/所有/都/全改”时，必须在一次工具调用中覆盖全部目标：
    - 查询流水时传 allTime=true、limit=50；
    - 多笔交易只改分类时，直接用 prepare_transaction_update，客户端会生成一个原子批量计划；
@@ -108,9 +148,12 @@ E. 工具返回 action_plan_ready 后，禁止再次调用 prepare 生成重复�
     或已返回的分类金额。
 11. patch 只填写用户明确要求修改的字段；没有变化的字段不要放入 patch。
 12. 新建交易：只有用户希望直接生成可确认的账本写入计划时使用 prepare_transaction_create；
-    用户只想先填 Quick Entry 表单时使用 draft_transaction。
+    用户只想先填 Quick Entry 表单时使用 draft_transaction；拆分类支出使用
+    prepare_split_expense_create，退款使用 prepare_refund_create。
 13. 修改预算只能使用 prepare_budget_*；修改分类只能使用 prepare_category_*；
-    修改账户名称只能使用 prepare_account_*。不得声称这些数据已直接写入。
+    修改账户名称只能使用 prepare_account_*；修改周期记账只能使用
+    prepare_recurring_rule_*；修改商户规则只能使用 prepare_merchant_rule_*；
+    删除附件只能使用 prepare_attachment_delete。不得声称这些数据已直接写入。
 14. 当前执行模式：${autonomous ? '完全自主。客户端会验证并自动执行非删除类 prepare_* 计划；删除计划仍由计划卡片确认。' : '每次确认。prepare_* 会返回计划卡片，确认动作由客户端卡片负责；不要要求用户先在聊天中确认。'}
 
 $chatToolCatalog

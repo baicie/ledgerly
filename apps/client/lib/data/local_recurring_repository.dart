@@ -104,10 +104,109 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     return record;
   }
 
+  /// Load a single rule scoped to [bookId]. Returns `null` when the id
+  /// does not exist in that book.
+  Future<LocalRecurringRule?> get({
+    required String id,
+    required String bookId,
+  }) async {
+    final rows = await _db.customSelect(
+      '''
+SELECT * FROM local_recurring_rules
+WHERE id = ? AND book_id = ?
+LIMIT 1
+''',
+      variables: [Variable<String>(id), Variable<String>(bookId)],
+      readsFrom: {},
+    ).get();
+    return rows.isEmpty ? null : _map(rows.single);
+  }
+
+  /// Update an existing rule scoped to [bookId]. Omitted fields keep
+  /// their current value. When [dayOfMonth] actually changes,
+  /// `next_run_date` is recomputed from today; otherwise the existing
+  /// schedule is preserved.
+  ///
+  /// Returns the updated rule, or `null` when the id does not exist in
+  /// [bookId].
+  Future<LocalRecurringRule?> update({
+    required String id,
+    required String bookId,
+    String? name,
+    String? kind,
+    BigInt? amountMinor,
+    String? categoryAccountId,
+    String? accountId,
+    int? dayOfMonth,
+    bool? active,
+  }) async {
+    final existing = await get(id: id, bookId: bookId);
+    if (existing == null) return null;
+
+    final nextDay = dayOfMonth?.clamp(1, 31) ?? existing.dayOfMonth;
+    final dayChanged = dayOfMonth != null && nextDay != existing.dayOfMonth;
+    final updated = LocalRecurringRule(
+      id: existing.id,
+      bookId: existing.bookId,
+      name: name ?? existing.name,
+      kind: kind ?? existing.kind,
+      amountMinor: amountMinor ?? existing.amountMinor,
+      categoryAccountId: categoryAccountId ?? existing.categoryAccountId,
+      accountId: accountId ?? existing.accountId,
+      dayOfMonth: nextDay,
+      nextRunDate: dayChanged
+          ? RecurringDate.nextMonthlyDate(
+              from: DateTime.now(),
+              dayOfMonth: nextDay,
+            )
+          : existing.nextRunDate,
+      active: active ?? existing.active,
+      createdAt: existing.createdAt,
+    );
+    await _db.customStatement(
+      '''
+UPDATE local_recurring_rules
+SET name = ?,
+    kind = ?,
+    amount_minor = ?,
+    category_account_id = ?,
+    account_id = ?,
+    day_of_month = ?,
+    next_run_date = ?,
+    active = ?
+WHERE id = ? AND book_id = ?
+''',
+      [
+        updated.name,
+        updated.kind,
+        updated.amountMinor.toString(),
+        updated.categoryAccountId,
+        updated.accountId,
+        updated.dayOfMonth,
+        updated.nextRunDate,
+        updated.active ? 1 : 0,
+        updated.id,
+        updated.bookId,
+      ],
+    );
+    return updated;
+  }
+
   Future<void> setActive(String id, bool active) {
     return _db.customStatement(
       'UPDATE local_recurring_rules SET active = ? WHERE id = ?',
       [active ? 1 : 0, id],
+    );
+  }
+
+  Future<void> setActiveForBook({
+    required String id,
+    required String bookId,
+    required bool active,
+  }) {
+    return _db.customStatement(
+      'UPDATE local_recurring_rules SET active = ? WHERE id = ? AND book_id = ?',
+      [active ? 1 : 0, id, bookId],
     );
   }
 
@@ -122,6 +221,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     return _db.customStatement(
       'DELETE FROM local_recurring_rules WHERE id = ?',
       [id],
+    );
+  }
+
+  Future<void> deleteForBook({
+    required String id,
+    required String bookId,
+  }) {
+    return _db.customStatement(
+      'DELETE FROM local_recurring_rules WHERE id = ? AND book_id = ?',
+      [id, bookId],
     );
   }
 

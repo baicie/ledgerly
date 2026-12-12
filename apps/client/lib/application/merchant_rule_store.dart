@@ -74,6 +74,31 @@ class MerchantRuleStore {
     return next;
   }
 
+  /// Look up a persisted user rule by id. Returns `null` when no rule
+  /// with [ruleId] is stored.
+  Future<MerchantRule?> getById(String ruleId) async {
+    final existing = await load();
+    for (final rule in existing) {
+      if (rule.id == ruleId) return rule;
+    }
+    return null;
+  }
+
+  /// Replace the stored rule whose id matches [rule] while keeping the
+  /// list order intact. Throws [StateError] when no rule with that id
+  /// exists, rather than silently inserting a new entry.
+  Future<List<MerchantRule>> update(MerchantRule rule) async {
+    final existing = await load();
+    final index = existing.indexWhere((item) => item.id == rule.id);
+    if (index < 0) {
+      throw StateError('Merchant rule ${rule.id} does not exist');
+    }
+    final next = [...existing];
+    next[index] = rule;
+    await save(next);
+    return next;
+  }
+
   /// Remove the rule whose id matches [ruleId]. Returns the resulting
   /// full list (without the removed rule) so the caller can rebuild.
   Future<List<MerchantRule>> remove(String ruleId) async {

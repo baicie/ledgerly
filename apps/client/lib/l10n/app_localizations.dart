@@ -5795,6 +5795,24 @@ abstract class AppLocalizations {
   /// **'交易'**
   String get aiActionEntityTransaction;
 
+  /// No description provided for @aiActionEntityRecurringRule.
+  ///
+  /// In zh, this message translates to:
+  /// **'周期记账规则'**
+  String get aiActionEntityRecurringRule;
+
+  /// No description provided for @aiActionEntityMerchantRule.
+  ///
+  /// In zh, this message translates to:
+  /// **'商户规则'**
+  String get aiActionEntityMerchantRule;
+
+  /// No description provided for @aiActionEntityAttachment.
+  ///
+  /// In zh, this message translates to:
+  /// **'附件'**
+  String get aiActionEntityAttachment;
+
   /// No description provided for @aiActionMutationCreate.
   ///
   /// In zh, this message translates to:
@@ -5842,6 +5860,36 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'类型'**
   String get aiActionDataFieldType;
+
+  /// No description provided for @aiActionDataFieldDayOfMonth.
+  ///
+  /// In zh, this message translates to:
+  /// **'每月日期'**
+  String get aiActionDataFieldDayOfMonth;
+
+  /// No description provided for @aiActionDataFieldActive.
+  ///
+  /// In zh, this message translates to:
+  /// **'状态'**
+  String get aiActionDataFieldActive;
+
+  /// No description provided for @aiActionDataFieldNeedles.
+  ///
+  /// In zh, this message translates to:
+  /// **'关键词'**
+  String get aiActionDataFieldNeedles;
+
+  /// No description provided for @aiActionDataFieldFileName.
+  ///
+  /// In zh, this message translates to:
+  /// **'文件名'**
+  String get aiActionDataFieldFileName;
+
+  /// No description provided for @aiActionDataFieldCreatedAt.
+  ///
+  /// In zh, this message translates to:
+  /// **'创建时间'**
+  String get aiActionDataFieldCreatedAt;
 
   /// No description provided for @aiActionDataFieldAccount.
   ///

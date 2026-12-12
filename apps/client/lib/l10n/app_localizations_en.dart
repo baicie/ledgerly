@@ -3330,6 +3330,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get aiActionEntityTransaction => 'Transaction';
 
   @override
+  String get aiActionEntityRecurringRule => 'Recurring rule';
+
+  @override
+  String get aiActionEntityMerchantRule => 'Merchant rule';
+
+  @override
+  String get aiActionEntityAttachment => 'Attachment';
+
+  @override
   String get aiActionMutationCreate => 'Create';
 
   @override
@@ -3352,6 +3361,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiActionDataFieldType => 'Type';
+
+  @override
+  String get aiActionDataFieldDayOfMonth => 'Day of month';
+
+  @override
+  String get aiActionDataFieldActive => 'Status';
+
+  @override
+  String get aiActionDataFieldNeedles => 'Keywords';
+
+  @override
+  String get aiActionDataFieldFileName => 'File name';
+
+  @override
+  String get aiActionDataFieldCreatedAt => 'Created at';
 
   @override
   String get aiActionDataFieldAccount => 'Account';

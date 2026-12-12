@@ -17,7 +17,7 @@
 
 ## 2. Agent 决策循环
 
-每条用户消息最多执行六轮工具：
+每条用户消息最多执行十二轮工具（`defaultChatToolRounds`）：
 
 ```text
 用户消息
@@ -44,6 +44,12 @@ final
 - 工具额度用完时强制 final。
 - `action_plan_ready` 后不得重复调用 `prepare_*`。
 - 相同用户输入下，如果上一轮 assistant 已带 `actionPlanId`，用户回复肯定词时直接返回计划状态，不再请求模型。
+- 意图由 `TurnIntentClassifier` 显式分类为 `read/preview/write/destructive/continuation`；
+  自主执行由 `ActionPolicy` 决定，不再在 `ChatService` 内堆叠字符串判断。
+- 候选交易选择文本“使用 candidate-xxx 继续刚才的修改请求”会继承原始写意图，
+  因此在自主模式下仍可直接执行生成的非删除计划。
+- `list_transactions` 的日期、关键词和 limit 下推到 SQL；无分类/类型/金额后置筛选时
+  只加载 limit 条交易及其分录。`watchSummariesSync` 也改为一次批量读取分录，避免 N+1。
 
 ## 3. 执行模式
 
@@ -133,12 +139,16 @@ class AiDataOperation {
 | `list_categories` | 返回当前账本一级、二级收支分类 |
 | `list_transactions` | 新增 `allTime`，支持“全部”语义 |
 | `get_budget_status` | 增加预算分类名称 |
+| `list_merchant_rules` | 返回用户自定义商户规则 |
+| `list_attachments` | 返回附件元数据 |
 
 ### 交易
 
 | 工具 | 作用 |
 |------|------|
 | `prepare_transaction_create` | 生成新建支出、收入或转账计划 |
+| `prepare_split_expense_create` | 生成原子拆分支出计划 |
+| `prepare_refund_create` | 生成退款计划 |
 | `prepare_transaction_update` | 生成单笔或分类批量修改计划 |
 | `prepare_transaction_delete` | 生成单笔软删除计划 |
 
@@ -170,6 +180,37 @@ class AiDataOperation {
 
 分类和账户删除暂不开放。
 
+### 周期记账
+
+| 工具 | 作用 |
+|------|------|
+| `prepare_recurring_rule_create` | 新增每月固定日期规则 |
+| `prepare_recurring_rule_update` | 修改名称、金额、分类、账户、日期或启停 |
+| `prepare_recurring_rule_delete` | 删除规则；始终由计划卡片确认 |
+
+### 商户规则
+
+| 工具 | 作用 |
+|------|------|
+| `prepare_merchant_rule_create` | 新增关键词到分类的自动记账规则 |
+| `prepare_merchant_rule_update` | 修改关键词或目标分类 |
+| `prepare_merchant_rule_delete` | 删除规则；始终由计划卡片确认 |
+
+### 附件
+
+| 工具 | 作用 |
+|------|------|
+| `prepare_attachment_delete` | 删除附件元数据和本地字节；始终由计划卡片确认 |
+
+附件上传仍需系统文件选择器，不在聊天工具中伪造文件内容。
+
+### 删除边界
+
+- 交易删除支持普通交易和包含拆分/退款/调整分录的复杂交易。
+- 账户和分类删除仍受服务端同步协议限制：当前 `account` mutation 只接受
+  `create/update`，客户端不会生成服务端必定拒绝的删除计划。
+- 远端预算模式仍不开放 AI 写入，因为远端预算 API 只提供创建和列表。
+
 ## 7. 执行器
 
 执行器按计划类型分支：
@@ -180,6 +221,9 @@ create transaction
 create/update/delete budget
 create/update category
 create/update account
+create/update/delete recurring rule
+create/update/delete merchant rule
+delete attachment
 ```
 
 ### 交易更新
@@ -264,11 +308,17 @@ create/update account
 
 - 模型许可循环纠正
 - “可以”续接已有计划且不重复生成
-- 六轮工具上限
+- 候选选择后的自主续接与写意图继承
+- 十二轮工具上限
 - 自主交易更新、新建交易计划；草稿始终需要确认
 - 预算 create/update/delete 与 stale
 - 分类 create/update 和账户 mutation
 - 账户 create/rename
+- 并发同名账户 create/rename 在执行阶段拒绝
+- 周期规则、商户规则和附件写入
+- 复杂交易删除，以及仅修改日期/备注
+- 拆分支出与退款新建
+- `list_transactions` 分页与批量分录读取
 - 新建交易计划
 - 数据计划 UI 卡片
 - 远端预算拒绝
