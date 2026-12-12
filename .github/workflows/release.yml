@@ -224,7 +224,15 @@ jobs:
           cat > /tmp/notes.md <<EOF
           ## Ledgerly ${{ github.ref_name }}
 
-          ### v0.0.24 highlights
+          ### v0.0.25 highlights
+          - Fix autonomous continuation after choosing an ambiguous transaction candidate. The selected candidate now inherits the original write intent instead of stopping at the plan card.
+          - Replace ad-hoc autonomous permission string matching with explicit turn intents and action policy states: read, preview, write, destructive, and continuation. The per-message tool budget is now twelve rounds.
+          - Add AI write plans for recurring rules and merchant classification rules, plus attachment listing and deletion.
+          - Add atomic split-expense and refund creation. Complex split/refund/adjustment transactions can now be deleted and can have their date or description updated without rebuilding entries.
+          - Reject duplicate account names inside the execution transaction, including concurrent remote changes that land after the preview.
+          - Push transaction list filters and limits into SQL, and load transaction entries in one batch instead of one query per transaction.
+
+          ### Previous v0.0.24 highlights
           - Add an explicit fully autonomous chat mode. Creates and updates can apply immediately after local validation; deletes still require the plan card.
           - Stop permission loops: reads and previews run without asking, “yes/all” continues the pending work, and the agent gets up to six tool rounds per message.
           - Add local AI plans for budgets, categories, accounts, and new transactions. Budget updates can use an incremental increase computed by the client.
@@ -250,7 +258,7 @@ jobs:
 
           ### Client (cumulative)
           - AI chat supports confirm and fully autonomous write modes. Autonomous writes require explicit user intent; deletes remain confirmation-only.
-          - AI can prepare local changes for transaction creation, transaction updates, budgets, categories, and account names, with rollback and stale checks.
+          - AI can prepare local changes for transaction creation, transaction updates, split expenses, refunds, budgets, categories, account names, recurring rules, merchant rules, and attachments, with rollback and stale checks.
           - AI can prepare update and delete plans for existing transactions, with local entity resolution, version checks, target removal, expiry, stale-state handling, and idempotent confirmation.
           - AI action plans use a local-only schema 14 migration and never enter mutation payloads, change logs, sync entities, or server requests.
           - Confirmed AI changes reuse the existing double-entry validation, local transaction boundary, pending mutations, conflict handling, and sync flow.
