@@ -1439,6 +1439,72 @@ abstract class AppLocalizations {
   /// **'使用你自己的系统提示词。仍会要求模型只输出 JSON。'**
   String get aiPromptPresetCustomSubtitle;
 
+  /// No description provided for @aiChatModeTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'对话写入权限'**
+  String get aiChatModeTitle;
+
+  /// No description provided for @aiChatModeConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'每次确认'**
+  String get aiChatModeConfirm;
+
+  /// No description provided for @aiChatModeAutonomous.
+  ///
+  /// In zh, this message translates to:
+  /// **'完全自主'**
+  String get aiChatModeAutonomous;
+
+  /// No description provided for @aiChatModeConfirmSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 只生成预览，由你点击计划卡确认后写入。'**
+  String get aiChatModeConfirmSubtitle;
+
+  /// No description provided for @aiChatModeAutonomousSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 在本地校验通过后直接执行新增或修改，删除仍需计划卡确认。'**
+  String get aiChatModeAutonomousSubtitle;
+
+  /// No description provided for @aiChatModeEnableTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'开启完全自主模式？'**
+  String get aiChatModeEnableTitle;
+
+  /// No description provided for @aiChatModeEnableBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'AI 会直接新增或修改当前账本的交易、预算、分类或账户；删除仍逐项确认。客户端会重新校验账本、金额、版本和事务。'**
+  String get aiChatModeEnableBody;
+
+  /// No description provided for @aiChatModeWarning.
+  ///
+  /// In zh, this message translates to:
+  /// **'自主模式会直接写账本；删除仍保留计划卡确认。目标不明确或本地校验失败时会停下来。'**
+  String get aiChatModeWarning;
+
+  /// No description provided for @aiChatAutonomousActive.
+  ///
+  /// In zh, this message translates to:
+  /// **'完全自主模式已开启'**
+  String get aiChatAutonomousActive;
+
+  /// No description provided for @aiChatAutonomousPause.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂停自动执行'**
+  String get aiChatAutonomousPause;
+
+  /// No description provided for @aiChatAutoExecutedTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'已自动执行'**
+  String get aiChatAutoExecutedTitle;
+
   /// No description provided for @aiCustomSystemPrompt.
   ///
   /// In zh, this message translates to:
@@ -5704,6 +5770,126 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'移除此笔'**
   String get aiActionPlanRemoveTarget;
+
+  /// No description provided for @aiActionEntityBudget.
+  ///
+  /// In zh, this message translates to:
+  /// **'预算'**
+  String get aiActionEntityBudget;
+
+  /// No description provided for @aiActionEntityCategory.
+  ///
+  /// In zh, this message translates to:
+  /// **'分类'**
+  String get aiActionEntityCategory;
+
+  /// No description provided for @aiActionEntityAccount.
+  ///
+  /// In zh, this message translates to:
+  /// **'账户'**
+  String get aiActionEntityAccount;
+
+  /// No description provided for @aiActionEntityTransaction.
+  ///
+  /// In zh, this message translates to:
+  /// **'交易'**
+  String get aiActionEntityTransaction;
+
+  /// No description provided for @aiActionMutationCreate.
+  ///
+  /// In zh, this message translates to:
+  /// **'新增'**
+  String get aiActionMutationCreate;
+
+  /// No description provided for @aiActionMutationUpdate.
+  ///
+  /// In zh, this message translates to:
+  /// **'修改'**
+  String get aiActionMutationUpdate;
+
+  /// No description provided for @aiActionMutationDelete.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除'**
+  String get aiActionMutationDelete;
+
+  /// No description provided for @aiActionDataFieldName.
+  ///
+  /// In zh, this message translates to:
+  /// **'名称'**
+  String get aiActionDataFieldName;
+
+  /// No description provided for @aiActionDataFieldAmount.
+  ///
+  /// In zh, this message translates to:
+  /// **'金额'**
+  String get aiActionDataFieldAmount;
+
+  /// No description provided for @aiActionDataFieldCategory.
+  ///
+  /// In zh, this message translates to:
+  /// **'分类'**
+  String get aiActionDataFieldCategory;
+
+  /// No description provided for @aiActionDataFieldParent.
+  ///
+  /// In zh, this message translates to:
+  /// **'父分类'**
+  String get aiActionDataFieldParent;
+
+  /// No description provided for @aiActionDataFieldType.
+  ///
+  /// In zh, this message translates to:
+  /// **'类型'**
+  String get aiActionDataFieldType;
+
+  /// No description provided for @aiActionDataFieldAccount.
+  ///
+  /// In zh, this message translates to:
+  /// **'账户'**
+  String get aiActionDataFieldAccount;
+
+  /// No description provided for @aiActionDataFieldToAccount.
+  ///
+  /// In zh, this message translates to:
+  /// **'转入账户'**
+  String get aiActionDataFieldToAccount;
+
+  /// No description provided for @aiActionDataFieldDescription.
+  ///
+  /// In zh, this message translates to:
+  /// **'描述'**
+  String get aiActionDataFieldDescription;
+
+  /// No description provided for @aiActionDataFieldDate.
+  ///
+  /// In zh, this message translates to:
+  /// **'日期'**
+  String get aiActionDataFieldDate;
+
+  /// No description provided for @aiActionPlanConfirmCreate.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认新增'**
+  String get aiActionPlanConfirmCreate;
+
+  /// No description provided for @aiActionPlanBudgetDeleteHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'只会删除本机预算目标，不影响历史流水。'**
+  String get aiActionPlanBudgetDeleteHint;
+
+  /// No description provided for @aiActionPlanCategoryHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'分类修改会先写入本机，并进入现有同步队列。'**
+  String get aiActionPlanCategoryHint;
+
+  /// No description provided for @aiActionPlanAccountHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'账户修改会先写入本机，并进入现有同步队列。'**
+  String get aiActionPlanAccountHint;
 
   /// No description provided for @askAiToModify.
   ///

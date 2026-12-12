@@ -737,6 +737,43 @@ class AppLocalizationsEn extends AppLocalizations {
       'Use your own system prompt. The model still has to return JSON.';
 
   @override
+  String get aiChatModeTitle => 'Chat write permission';
+
+  @override
+  String get aiChatModeConfirm => 'Confirm each change';
+
+  @override
+  String get aiChatModeAutonomous => 'Fully autonomous';
+
+  @override
+  String get aiChatModeConfirmSubtitle =>
+      'The AI only prepares a preview. You apply it from the plan card.';
+
+  @override
+  String get aiChatModeAutonomousSubtitle =>
+      'Creates and updates apply after local validation; deletes still require the plan card.';
+
+  @override
+  String get aiChatModeEnableTitle => 'Enable fully autonomous mode?';
+
+  @override
+  String get aiChatModeEnableBody =>
+      'The AI may directly create or update transactions, budgets, categories, or accounts in this ledger. Deletes still require confirmation. The client revalidates the ledger, amounts, versions, and transactions.';
+
+  @override
+  String get aiChatModeWarning =>
+      'Autonomous mode writes to the ledger directly; deletes still use the plan card. It stops when targets are ambiguous or local validation fails.';
+
+  @override
+  String get aiChatAutonomousActive => 'Fully autonomous mode is on';
+
+  @override
+  String get aiChatAutonomousPause => 'Pause auto-apply';
+
+  @override
+  String get aiChatAutoExecutedTitle => 'Applied automatically';
+
+  @override
   String get aiCustomSystemPrompt => 'Custom system prompt';
 
   @override
@@ -3279,6 +3316,69 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiActionPlanRemoveTarget => 'Remove';
+
+  @override
+  String get aiActionEntityBudget => 'Budget';
+
+  @override
+  String get aiActionEntityCategory => 'Category';
+
+  @override
+  String get aiActionEntityAccount => 'Account';
+
+  @override
+  String get aiActionEntityTransaction => 'Transaction';
+
+  @override
+  String get aiActionMutationCreate => 'Create';
+
+  @override
+  String get aiActionMutationUpdate => 'Update';
+
+  @override
+  String get aiActionMutationDelete => 'Delete';
+
+  @override
+  String get aiActionDataFieldName => 'Name';
+
+  @override
+  String get aiActionDataFieldAmount => 'Amount';
+
+  @override
+  String get aiActionDataFieldCategory => 'Category';
+
+  @override
+  String get aiActionDataFieldParent => 'Parent category';
+
+  @override
+  String get aiActionDataFieldType => 'Type';
+
+  @override
+  String get aiActionDataFieldAccount => 'Account';
+
+  @override
+  String get aiActionDataFieldToAccount => 'To account';
+
+  @override
+  String get aiActionDataFieldDescription => 'Description';
+
+  @override
+  String get aiActionDataFieldDate => 'Date';
+
+  @override
+  String get aiActionPlanConfirmCreate => 'Confirm create';
+
+  @override
+  String get aiActionPlanBudgetDeleteHint =>
+      'This removes the local budget target only. Historical transactions are unchanged.';
+
+  @override
+  String get aiActionPlanCategoryHint =>
+      'Category changes are written locally first and enter the existing sync queue.';
+
+  @override
+  String get aiActionPlanAccountHint =>
+      'Account changes are written locally first and enter the existing sync queue.';
 
   @override
   String get askAiToModify => 'Ask AI to edit';

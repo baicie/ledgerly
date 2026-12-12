@@ -41,9 +41,10 @@ class LocalBudgetRepository {
     required String name,
     required BigInt amountMinor,
     required String categoryAccountId,
+    String? id,
   }) async {
     final record = LocalBudgetRecord(
-      id: const Uuid().v4(),
+      id: id ?? const Uuid().v4(),
       bookId: bookId,
       name: name,
       amountMinor: amountMinor,
@@ -68,11 +69,64 @@ VALUES (?, ?, ?, ?, ?, ?)
     return record;
   }
 
+  Future<LocalBudgetRecord?> get({
+    required String id,
+    required String bookId,
+  }) async {
+    final row = await _db.customSelect(
+      'SELECT * FROM local_budgets WHERE id = ? AND book_id = ?',
+      variables: [Variable<String>(id), Variable<String>(bookId)],
+      readsFrom: {},
+    ).getSingleOrNull();
+    return row == null ? null : _map(row);
+  }
+
+  Future<void> update({
+    required String id,
+    required String bookId,
+    required String name,
+    required BigInt amountMinor,
+    required String categoryAccountId,
+  }) async {
+    final updated = await _db.customUpdate(
+      '''
+UPDATE local_budgets
+SET name = ?, amount_minor = ?, category_account_id = ?
+WHERE id = ? AND book_id = ?
+''',
+      variables: [
+        Variable<String>(name),
+        Variable<String>(amountMinor.toString()),
+        Variable<String>(categoryAccountId),
+        Variable<String>(id),
+        Variable<String>(bookId),
+      ],
+      updates: {},
+    );
+    if (updated != 1) {
+      throw StateError('budget not found');
+    }
+  }
+
   Future<void> delete(String id) {
     return _db.customStatement(
       'DELETE FROM local_budgets WHERE id = ?',
       [id],
     );
+  }
+
+  Future<void> deleteForBook({
+    required String id,
+    required String bookId,
+  }) async {
+    final deleted = await _db.customUpdate(
+      'DELETE FROM local_budgets WHERE id = ? AND book_id = ?',
+      variables: [Variable<String>(id), Variable<String>(bookId)],
+      updates: {},
+    );
+    if (deleted != 1) {
+      throw StateError('budget not found');
+    }
   }
 
   /// Bulk-read every budget across all books. Used by

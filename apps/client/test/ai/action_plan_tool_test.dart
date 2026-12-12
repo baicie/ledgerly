@@ -122,6 +122,7 @@ void main() {
     registry.authorizeCandidate(
       reference,
       conversationId: conversationId,
+      tool: 'prepare_transaction_update',
     );
     final selected = await registry.execute(
       'prepare_transaction_update',
@@ -168,7 +169,8 @@ void main() {
     expect(execution.actionPlan, isNotNull);
     expect(execution.actionPlan!.type, AiActionType.batchUpdateTransaction);
     expect(execution.actionPlan!.operations, hasLength(2));
-    expect(execution.observation.result['requires_confirmation'], isTrue);
+    expect(execution.observation.result['confirmation_owner'], 'client');
+    expect(execution.observation.result['do_not_reconfirm'], isTrue);
     expect(await ledger.listPending(defaultBookId), hasLength(2));
   });
 
@@ -239,5 +241,136 @@ void main() {
       ),
       throwsA(isA<ChatToolException>()),
     );
+  });
+
+  test('failed patch resolution does not consume candidate authorization',
+      () async {
+    await createLunch('午餐 A', BigInt.from(3800));
+    await createLunch('午餐 B', BigInt.from(3900));
+    final ambiguous = await registry.execute(
+      'prepare_transaction_update',
+      {
+        'selector': {
+          'from': '2026-12-10',
+          'to': '2026-12-10',
+          'keyword': '午餐',
+        },
+        'patch': {'amountYuan': '42.00'},
+      },
+      conversationId: conversationId,
+    );
+    final candidates =
+        ambiguous.observation.result['candidates'] as List<dynamic>;
+    final reference = (candidates.first as Map)['reference'] as String;
+    registry.authorizeCandidate(
+      reference,
+      conversationId: conversationId,
+      tool: 'prepare_transaction_update',
+    );
+
+    await expectLater(
+      registry.execute(
+        'prepare_transaction_update',
+        {
+          'selector': {'candidateReference': reference},
+          'patch': {'accountName': '不存在的账户'},
+        },
+        conversationId: conversationId,
+      ),
+      throwsA(isA<ChatToolException>()),
+    );
+
+    final selected = await registry.execute(
+      'prepare_transaction_update',
+      {
+        'selector': {'candidateReference': reference},
+        'patch': {'amountYuan': '42.00'},
+      },
+      conversationId: conversationId,
+    );
+    expect(selected.actionPlan, isNotNull);
+  });
+
+  test('candidate selected for update cannot be reused for delete', () async {
+    await createLunch('午餐 A', BigInt.from(3800));
+    await createLunch('午餐 B', BigInt.from(3900));
+    final ambiguous = await registry.execute(
+      'prepare_transaction_update',
+      {
+        'selector': {
+          'from': '2026-12-10',
+          'to': '2026-12-10',
+          'keyword': '午餐',
+        },
+        'patch': {'amountYuan': '42.00'},
+      },
+      conversationId: conversationId,
+    );
+    final candidates =
+        ambiguous.observation.result['candidates'] as List<dynamic>;
+    final reference = (candidates.first as Map)['reference'] as String;
+    registry.authorizeCandidate(
+      reference,
+      conversationId: conversationId,
+      tool: 'prepare_transaction_update',
+    );
+
+    await expectLater(
+      registry.execute(
+        'prepare_transaction_delete',
+        {
+          'selector': {'candidateReference': reference},
+        },
+        conversationId: conversationId,
+      ),
+      throwsA(
+        isA<ChatToolException>().having(
+          (error) => error.message,
+          'message',
+          contains('当前操作不匹配'),
+        ),
+      ),
+    );
+    expect(await ledger.watchSummariesSync(defaultBookId), hasLength(2));
+  });
+
+  test('allTime selector can reach transactions outside the current month',
+      () async {
+    await app.createExpense(
+      expenseAccountId: accountKeyFood(defaultBookId),
+      fundingAccountId: accountKeyCash(defaultBookId),
+      amountMinor: BigInt.from(3800),
+      description: '去年午餐',
+      occurredAt: DateTime(2025, 1, 1, 12).toUtc(),
+    );
+
+    await expectLater(
+      registry.execute(
+        'prepare_transaction_update',
+        {
+          'selector': {
+            'from': '2026-12-01',
+            'to': '2026-12-11',
+            'keyword': '去年午餐',
+          },
+          'patch': {'categoryName': '购物'},
+        },
+        conversationId: conversationId,
+      ),
+      throwsA(isA<ChatToolException>()),
+    );
+
+    final execution = await registry.execute(
+      'prepare_transaction_update',
+      {
+        'selector': {
+          'allTime': true,
+          'keyword': '去年午餐',
+        },
+        'patch': {'categoryName': '购物'},
+      },
+      conversationId: conversationId,
+    );
+    expect(execution.actionPlan, isNotNull);
   });
 }

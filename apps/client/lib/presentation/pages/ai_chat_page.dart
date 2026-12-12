@@ -131,6 +131,15 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
     return context.push<void>('/settings/ai');
   }
 
+  Future<void> _pauseAutonomous() async {
+    final controller = ref.read(aiSettingsControllerProvider);
+    await controller.save(
+      controller.settings.copyWith(
+        chatExecutionMode: AiChatExecutionMode.confirm,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = ref.watch(chatControllerProvider);
@@ -166,6 +175,11 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: l10n.aiChatOpenSettings,
+            onPressed: _openSettings,
+            icon: const Icon(Icons.tune_rounded),
+          ),
           IconButton(
             tooltip: l10n.aiChatHistory,
             onPressed: () => _showHistory(controller),
@@ -276,6 +290,11 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
           ),
         if (_pageContext.periodLabel != null)
           _ContextStrip(pageContext: _pageContext, l10n: l10n),
+        if (settings.isAutonomous)
+          _AutonomousBanner(
+            l10n: l10n,
+            onPause: _pauseAutonomous,
+          ),
         Expanded(
           child: controller.loading && controller.visibleMessages.isEmpty
               ? const Center(child: CircularProgressIndicator())
@@ -414,15 +433,18 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
 
   Future<void> _chooseCandidate(ChatTransactionRef candidate) async {
     final reference = candidate.reference;
+    final candidateTool = candidate.candidateTool;
     final conversation = _controller.conversation;
-    if (reference == null || conversation == null) {
+    if (reference == null || candidateTool == null || conversation == null) {
       _showMessage(l10nOf(context).aiActionCandidateExpired);
       return;
     }
     try {
-      ref
-          .read(chatToolRegistryProvider)
-          .authorizeCandidate(reference, conversationId: conversation.id);
+      ref.read(chatToolRegistryProvider).authorizeCandidate(
+            reference,
+            conversationId: conversation.id,
+            tool: candidateTool,
+          );
     } on ChatToolException catch (error) {
       if (mounted) _showMessage(error.message);
       return;
@@ -938,6 +960,90 @@ class _EmptyChat extends StatelessWidget {
   }
 }
 
+class _AutonomousBanner extends StatelessWidget {
+  const _AutonomousBanner({required this.l10n, required this.onPause});
+
+  final AppLocalizations l10n;
+  final VoidCallback onPause;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      color: colors.errorContainer.withValues(alpha: 0.55),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      child: Row(
+        children: [
+          Icon(Icons.bolt_rounded, size: 18, color: colors.onErrorContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              l10n.aiChatAutonomousActive,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colors.onErrorContainer,
+                  ),
+            ),
+          ),
+          TextButton(
+            onPressed: onPause,
+            child: Text(l10n.aiChatAutonomousPause),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AutoExecutedPanel extends StatelessWidget {
+  const _AutoExecutedPanel({
+    required this.l10n,
+    required this.summaries,
+  });
+
+  final AppLocalizations l10n;
+  final List<String> summaries;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: LedgerlyColors.actionSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: LedgerlyColors.action),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.check_circle_outline,
+                size: 18,
+                color: LedgerlyColors.actionStrong,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                l10n.aiChatAutoExecutedTitle,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ],
+          ),
+          for (final summary in summaries)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                summary,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ContextStrip extends StatelessWidget {
   const _ContextStrip({required this.pageContext, required this.l10n});
 
@@ -1105,9 +1211,14 @@ class _AssistantMessage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final structured = message.structured;
+    final actionPlanIds = structured.actionPlanIds.isNotEmpty
+        ? structured.actionPlanIds
+        : [
+            if (structured.actionPlanId != null) structured.actionPlanId!,
+          ];
     final visibleSources = [
       for (final source in structured.sources)
-        if (!source.tool.startsWith('prepare_transaction_')) source,
+        if (!source.tool.startsWith('prepare_')) source,
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1139,6 +1250,15 @@ class _AssistantMessage extends StatelessWidget {
             style: Theme.of(context).textTheme.bodyLarge,
           ),
         ),
+        if (structured.autoExecuted.isNotEmpty &&
+            structured.actionPlanId == null)
+          Padding(
+            padding: const EdgeInsets.only(left: 32, top: 10),
+            child: _AutoExecutedPanel(
+              l10n: l10n,
+              summaries: structured.autoExecuted,
+            ),
+          ),
         if (structured.draft != null)
           Padding(
             padding: const EdgeInsets.only(left: 32, top: 12),
@@ -1157,11 +1277,11 @@ class _AssistantMessage extends StatelessWidget {
               label: Text(l10n.aiChatViewTransactions),
             ),
           ),
-        if (structured.actionPlanId != null)
+        for (final planId in actionPlanIds)
           Padding(
             padding: const EdgeInsets.only(left: 32, top: 12),
             child: AiActionPlanCard(
-              planId: structured.actionPlanId!,
+              planId: planId,
               onRegenerate: onRegeneratePlan,
             ),
           ),

@@ -205,6 +205,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.value.promptPreset, AiPromptPreset.frugal);
   });
+
+  testWidgets('settings page requires confirmation for autonomous writes',
+      (tester) async {
+    final store = MemoryAiSettingsStore();
+    final chat = FakeAiChatClient();
+    final controller = AiSettingsController(store: store);
+    await controller.load();
+
+    tester.view.physicalSize = const Size(800, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          aiSettingsStoreProvider.overrideWithValue(store),
+          aiSettingsControllerProvider.overrideWith((ref) => controller),
+          aiChatClientProvider.overrideWithValue(chat),
+        ],
+        child: const MaterialApp(home: AiSettingsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final modeField = find.byKey(
+      const Key('ai-settings-chat-mode-confirm'),
+    );
+    await tester.ensureVisible(modeField);
+    await tester.tap(modeField);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('完全自主').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('开启完全自主模式？'), findsOneWidget);
+    await tester.tap(find.text('确认').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('ai-settings-api-key')),
+      'sk-live',
+    );
+    final saveButton = find.byKey(const Key('ai-settings-save'));
+    await tester.ensureVisible(saveButton);
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+
+    expect(
+      store.value.chatExecutionMode,
+      AiChatExecutionMode.autonomous,
+    );
+  });
 }
 
 void _noop() {}

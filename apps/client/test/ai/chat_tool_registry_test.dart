@@ -101,4 +101,31 @@ void main() {
       throwsA(isA<ChatToolException>()),
     );
   });
+
+  test('allTime query bypasses the default month window', () async {
+    final app = LedgerAppService(ledger);
+    await app.createExpense(
+      expenseAccountId: accountKeyFood(defaultBookId),
+      fundingAccountId: accountKeyCash(defaultBookId),
+      amountMinor: BigInt.from(1000),
+      description: '上月午餐',
+      occurredAt: DateTime(2026, 11, 30, 12).toUtc(),
+    );
+    await app.createExpense(
+      expenseAccountId: accountKeyFood(defaultBookId),
+      fundingAccountId: accountKeyCash(defaultBookId),
+      amountMinor: BigInt.from(3800),
+      description: '本月午餐',
+      occurredAt: DateTime(2026, 12, 10, 12).toUtc(),
+    );
+
+    final execution = await registry.execute(
+      'list_transactions',
+      {'allTime': true, 'keyword': '午餐', 'limit': 50},
+    );
+
+    expect(execution.observation.result['matched_count'], 2);
+    expect(execution.observation.result['listed_count'], 2);
+    expect(execution.observation.result['truncated'], isFalse);
+  });
 }

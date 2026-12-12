@@ -50,6 +50,7 @@ final chatToolRegistryProvider = Provider<ChatToolRegistry>((ref) {
     recurringRepository: ref.watch(localRecurringRepositoryProvider),
     bookId: ref.watch(selectedBookIdProvider),
     planStore: ref.watch(aiActionPlanStoreProvider),
+    budgetWritesEnabled: ref.watch(apiEndpointProvider) == null,
   );
 });
 
@@ -58,6 +59,25 @@ final chatServiceProvider = Provider<ChatService>((ref) {
     chatRepository: ref.watch(chatRepositoryProvider),
     chatClient: ref.watch(aiChatClientProvider),
     toolRegistry: ref.watch(chatToolRegistryProvider),
+    autoExecutePlan: (plan) async {
+      if (!ref.read(aiSettingsControllerProvider).settings.isAutonomous) {
+        throw const AiActionException(
+          '自主模式已关闭，本轮没有写入账本。请在计划卡片中确认。',
+        );
+      }
+      await ref.read(aiActionExecutorProvider).confirm(plan.id);
+      _invalidateAutonomousWrites(ref);
+      final latest = await ref.read(aiActionPlanStoreProvider).get(
+            plan.id,
+            bookId: ref.read(selectedBookIdProvider),
+          );
+      if (latest == null || latest.status != AiActionPlanStatus.applied) {
+        throw const AiActionException(
+          '没有确认到计划的完成状态，请查看计划卡片。',
+        );
+      }
+      return latest;
+    },
   );
 });
 
@@ -76,6 +96,8 @@ final aiActionExecutorProvider = Provider<AiActionExecutor>((ref) {
     ledgerAppService: ref.watch(ledgerAppServiceProvider),
     planStore: ref.watch(aiActionPlanStoreProvider),
     bookId: ref.watch(selectedBookIdProvider),
+    budgetRepository: ref.watch(localBudgetRepositoryProvider),
+    localBudgetWritesEnabled: ref.watch(apiEndpointProvider) == null,
   );
 });
 
@@ -150,6 +172,27 @@ final selectedMonthAiInsightProvider = FutureProvider<AiInsightView>((
   }
   return ref.read(insightServiceProvider).load(period, settings: settings);
 });
+
+void _invalidateAutonomousWrites(Ref ref) {
+  ref.invalidate(monthTransactionsProvider);
+  ref.invalidate(transactionListProvider);
+  ref.invalidate(accountBalancesProvider);
+  ref.invalidate(categoryReportProvider);
+  ref.invalidate(monthlyLedgerSummaryProvider);
+  ref.invalidate(exportCsvProvider);
+  ref.invalidate(localAttachmentsProvider);
+  ref.invalidate(recurringCatchUpProvider);
+  ref.invalidate(localMonthBudgetProgressProvider);
+  ref.invalidate(localReportTrendProvider);
+  ref.invalidate(categoryAccountsProvider('expense'));
+  ref.invalidate(categoryAccountsProvider('income'));
+  ref.invalidate(reportSummaryProvider);
+  ref.invalidate(reportTrendProvider);
+  ref.invalidate(reportBudgetProvider);
+  ref.invalidate(todayAiInsightProvider);
+  ref.invalidate(monthDailyAiInsightsProvider);
+  ref.invalidate(selectedMonthAiInsightProvider);
+}
 
 bool isInsightGenerating(WidgetRef ref, InsightPeriod period) {
   if (ref.watch(generatingInsightKeysProvider).contains(period.key)) {

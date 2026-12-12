@@ -73,9 +73,7 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
             Row(
               children: [
                 Icon(
-                  plan.type == AiActionType.deleteTransaction
-                      ? Icons.delete_outline
-                      : Icons.edit_note,
+                  _planIcon(plan.type),
                   color: statusColor,
                 ),
                 const SizedBox(width: 8),
@@ -97,6 +95,18 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
             for (var index = 0; index < plan.operations.length; index++) ...[
               if (index > 0) const Divider(height: 20),
               _operation(context, plan, plan.operations[index], index),
+            ],
+            for (var index = 0;
+                index < plan.dataOperations.length;
+                index++) ...[
+              if (plan.operations.isNotEmpty || index > 0)
+                const Divider(height: 20),
+              _dataOperation(
+                context,
+                plan,
+                plan.dataOperations[index],
+                plan.operations.length + index,
+              ),
             ],
             if (plan.errorMessage != null &&
                 plan.errorMessage!.trim().isNotEmpty) ...[
@@ -248,6 +258,95 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
     );
   }
 
+  Widget _dataOperation(
+    BuildContext context,
+    AiActionPlan plan,
+    AiDataOperation operation,
+    int index,
+  ) {
+    final l10n = l10nOf(context);
+    final entityLabel = switch (operation.entity) {
+      AiDataEntity.budget => l10n.aiActionEntityBudget,
+      AiDataEntity.category => l10n.aiActionEntityCategory,
+      AiDataEntity.account => l10n.aiActionEntityAccount,
+      AiDataEntity.transaction => l10n.aiActionEntityTransaction,
+    };
+    final mutationLabel = switch (operation.mutation) {
+      AiDataMutation.create => l10n.aiActionMutationCreate,
+      AiDataMutation.update => l10n.aiActionMutationUpdate,
+      AiDataMutation.delete => l10n.aiActionMutationDelete,
+    };
+    final title = '$entityLabel · $mutationLabel · ${operation.summary}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          l10n.aiActionPlanTarget(index + 1, plan.targetCount, title),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        for (final change in operation.changes)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              _dataChangeLabel(change, operation.mutation, l10n),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (operation.mutation == AiDataMutation.delete &&
+            operation.entity == AiDataEntity.budget)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              l10n.aiActionPlanBudgetDeleteHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (operation.entity == AiDataEntity.category)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              l10n.aiActionPlanCategoryHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (operation.entity == AiDataEntity.account)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              l10n.aiActionPlanAccountHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+      ],
+    );
+  }
+
+  String _dataChangeLabel(
+    AiDataChange change,
+    AiDataMutation mutation,
+    AppLocalizations l10n,
+  ) {
+    final label = switch (change.field) {
+      'name' => l10n.aiActionDataFieldName,
+      'amount_minor' => l10n.aiActionDataFieldAmount,
+      'category_name' => l10n.aiActionDataFieldCategory,
+      'parent_name' => l10n.aiActionDataFieldParent,
+      'type' => l10n.aiActionDataFieldType,
+      'account_name' => l10n.aiActionDataFieldAccount,
+      'to_account_name' => l10n.aiActionDataFieldToAccount,
+      'description' => l10n.aiActionDataFieldDescription,
+      'occurred_at' => l10n.aiActionDataFieldDate,
+      _ => change.field,
+    };
+    if (mutation == AiDataMutation.create) {
+      return '$label：${change.after}';
+    }
+    if (mutation == AiDataMutation.delete) {
+      return '$label：${change.before}';
+    }
+    return '$label：${change.before} → ${change.after}';
+  }
+
   Widget _messageCard(
     BuildContext context,
     String message, {
@@ -348,11 +447,44 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
 
   String _confirmLabel(AiActionPlan plan, AppLocalizations l10n) {
     return switch (plan.type) {
-      AiActionType.deleteTransaction => l10n.aiActionPlanConfirmDelete,
+      AiActionType.deleteTransaction ||
+      AiActionType.deleteBudget =>
+        l10n.aiActionPlanConfirmDelete,
       AiActionType.batchUpdateTransaction =>
         l10n.aiActionPlanConfirmBatch(plan.targetCount),
-      AiActionType.updateTransaction => l10n.aiActionPlanConfirmUpdate,
+      AiActionType.createTransaction ||
+      AiActionType.createBudget ||
+      AiActionType.createCategory ||
+      AiActionType.createAccount =>
+        l10n.aiActionPlanConfirmCreate,
+      AiActionType.updateTransaction ||
+      AiActionType.updateBudget ||
+      AiActionType.updateCategory ||
+      AiActionType.updateAccount =>
+        l10n.aiActionPlanConfirmUpdate,
     };
+  }
+
+  IconData _planIcon(AiActionType type) {
+    if (type == AiActionType.deleteTransaction ||
+        type == AiActionType.deleteBudget) {
+      return Icons.delete_outline;
+    }
+    if (type == AiActionType.createBudget ||
+        type == AiActionType.updateBudget) {
+      return Icons.flag_outlined;
+    }
+    if (type == AiActionType.createCategory ||
+        type == AiActionType.updateCategory) {
+      return Icons.account_tree_outlined;
+    }
+    if (type == AiActionType.createAccount ||
+        type == AiActionType.updateAccount) {
+      return Icons.account_balance_wallet_outlined;
+    }
+    return type == AiActionType.createTransaction
+        ? Icons.add_card_outlined
+        : Icons.edit_note;
   }
 
   String _statusLabel(

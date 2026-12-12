@@ -22,6 +22,7 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
   var _provider = AiProviderKind.deepseek;
   var _promptPreset = AiPromptPreset.balanced;
   var _autoGenerate = true;
+  var _chatExecutionMode = AiChatExecutionMode.confirm;
   var _obscureKey = true;
   var _saving = false;
   var _testing = false;
@@ -47,6 +48,7 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
     _provider = settings.provider;
     _promptPreset = settings.promptPreset;
     _autoGenerate = settings.autoGenerate;
+    _chatExecutionMode = settings.chatExecutionMode;
     _loaded = true;
   }
 
@@ -59,6 +61,7 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
       provider: _provider,
       promptPreset: _promptPreset,
       customSystemPrompt: _customPromptController.text,
+      chatExecutionMode: _chatExecutionMode,
     );
   }
 
@@ -70,6 +73,33 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
       _baseUrlController.text = next.baseUrl;
       _modelController.text = next.model;
     });
+  }
+
+  Future<void> _selectChatExecutionMode(
+    AiChatExecutionMode? value,
+  ) async {
+    if (value == null || value == _chatExecutionMode) return;
+    if (value == AiChatExecutionMode.autonomous) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(l10nOf(context).aiChatModeEnableTitle),
+          content: Text(l10nOf(context).aiChatModeEnableBody),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(l10nOf(context).cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l10nOf(context).confirm),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() => _chatExecutionMode = value);
   }
 
   Future<void> _save() async {
@@ -298,6 +328,68 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
                             labelText: l10nOf(context).aiCustomSystemPrompt,
                             hintText: l10nOf(context).aiCustomSystemPromptHint,
                             alignLabelWithHint: true,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          l10nOf(context).aiChatModeTitle,
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<AiChatExecutionMode>(
+                        key: Key(
+                          'ai-settings-chat-mode-${_chatExecutionMode.name}',
+                        ),
+                        initialValue: _chatExecutionMode,
+                        decoration: InputDecoration(
+                          prefixIcon: Icon(
+                            _chatExecutionMode == AiChatExecutionMode.autonomous
+                                ? Icons.bolt_rounded
+                                : Icons.verified_user_outlined,
+                          ),
+                        ),
+                        items: [
+                          for (final mode in AiChatExecutionMode.values)
+                            DropdownMenuItem(
+                              value: mode,
+                              child: Text(mode.label),
+                            ),
+                        ],
+                        onChanged: _selectChatExecutionMode,
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _chatExecutionMode.subtitle,
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ),
+                      if (_chatExecutionMode ==
+                          AiChatExecutionMode.autonomous) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .errorContainer
+                                .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            l10nOf(context).aiChatModeWarning,
+                            style:
+                                Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onErrorContainer,
+                                    ),
                           ),
                         ),
                       ],

@@ -102,6 +102,21 @@ ChatProtocolResponse? _parseObject(
     );
   }
 
+  final function =
+      _asObject(object['function']) ?? _asObject(object['function_call']);
+  if (function != null) {
+    final tool = function['name']?.toString().trim();
+    if (tool == null || tool.isEmpty) {
+      throw const ChatProtocolException('函数调用缺少工具名。');
+    }
+    return ChatToolRequestResponse(
+      tool: tool,
+      arguments: _decodeArguments(
+        function['arguments'] ?? function['args'],
+      ),
+    );
+  }
+
   if (type == 'final' ||
       type == 'answer' ||
       type == 'response' ||
@@ -137,10 +152,14 @@ ChatProtocolResponse? _parseObject(
   }
 
   final tool = object['tool']?.toString().trim();
-  if (tool != null && tool.isNotEmpty && object.containsKey('arguments')) {
+  if (tool != null && tool.isNotEmpty) {
+    final rawArguments = object['arguments'] ?? object['args'];
+    if (rawArguments == null) {
+      throw const ChatProtocolException('工具请求缺少 arguments。');
+    }
     return ChatToolRequestResponse(
       tool: tool,
-      arguments: _decodeArguments(object['arguments']),
+      arguments: _decodeArguments(rawArguments),
     );
   }
 
@@ -154,7 +173,21 @@ ChatProtocolResponse? _parseObject(
     if (text.trim().isNotEmpty) return ChatFinalResponse(text.trim());
   }
 
+  if (type != null ||
+      object.containsKey('function') ||
+      object.containsKey('function_call') ||
+      object.containsKey('intent') ||
+      object.containsKey('tool')) {
+    throw const ChatProtocolException('模型返回了无法识别的工具或协议对象。');
+  }
+
   return ChatFinalResponse(fallbackText);
+}
+
+Map<String, dynamic>? _asObject(Object? raw) {
+  if (raw is Map<String, dynamic>) return raw;
+  if (raw is Map) return Map<String, dynamic>.from(raw);
+  return null;
 }
 
 Map<String, dynamic> _decodeArguments(Object? raw) {

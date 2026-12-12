@@ -61,4 +61,32 @@ void main() {
     expect(parsed, isA<ChatFinalResponse>());
     expect((parsed as ChatFinalResponse).text, '本月支出为 12.00 元。');
   });
+
+  test('parses OpenAI-style function_call aliases', () {
+    final parsed = parseChatProtocol(
+      jsonEncode({
+        'type': 'function_call',
+        'function': {
+          'name': 'list_transactions',
+          'arguments': '{"allTime":true,"limit":50}',
+        },
+      }),
+    );
+
+    final request = parsed as ChatToolRequestResponse;
+    expect(request.tool, 'list_transactions');
+    expect(request.arguments['allTime'], isTrue);
+    expect(request.arguments['limit'], 50);
+  });
+
+  test('fails closed when a tool-like object has no arguments', () {
+    expect(
+      () => parseChatProtocol('{"tool":"list_transactions","args":{}}'),
+      returnsNormally,
+    );
+    expect(
+      () => parseChatProtocol('{"tool":"list_transactions"}'),
+      throwsA(isA<ChatProtocolException>()),
+    );
+  });
 }

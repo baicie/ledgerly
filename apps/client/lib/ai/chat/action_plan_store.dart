@@ -104,17 +104,101 @@ class AiActionPlanStore {
     );
   }
 
+  Future<AiActionPlan> createDataPlan({
+    required String conversationId,
+    required String bookId,
+    required AiActionType type,
+    required String summary,
+    required List<AiDataOperation> operations,
+    String? scopeId,
+  }) {
+    if (operations.isEmpty) {
+      throw const AiActionException('修改计划没有可执行操作。');
+    }
+    if (operations.any((operation) => !operation.isStructurallyValid)) {
+      throw const AiActionException('修改计划包含无效操作。');
+    }
+    return _createPlan(
+      conversationId: conversationId,
+      bookId: bookId,
+      type: type,
+      summary: summary,
+      operations: const [],
+      dataOperations: operations,
+      scopeId: scopeId,
+    );
+  }
+
   Future<AiActionPlan> _createPlan({
     required String conversationId,
     required String bookId,
     required AiActionType type,
     required String summary,
     required List<AiTransactionOperation> operations,
+    List<AiDataOperation> dataOperations = const [],
+    String? scopeId,
   }) async {
-    if (operations.isEmpty) {
-      throw const AiActionException('修改计划没有目标交易。');
+    if (operations.isEmpty && dataOperations.isEmpty) {
+      throw const AiActionException('修改计划没有可执行操作。');
     }
     final now = _clock().toUtc();
+    final semanticKey = _semanticKey(
+      type: type,
+      operations: operations,
+      dataOperations: dataOperations,
+    );
+    final recent = await _db.customSelect(
+      '''
+SELECT * FROM ai_action_plans
+WHERE conversation_id = ? AND book_id = ?
+ORDER BY created_at DESC
+LIMIT 50
+''',
+      variables: [
+        Variable<String>(conversationId),
+        Variable<String>(bookId),
+      ],
+      readsFrom: {},
+    ).get();
+    for (final row in recent) {
+      final existing = _decodePlan(row);
+      if (existing == null || existing.type != type) continue;
+      if (existing.status != AiActionPlanStatus.awaitingConfirmation &&
+          existing.status != AiActionPlanStatus.executing) {
+        continue;
+      }
+      if (existing.status == AiActionPlanStatus.awaitingConfirmation &&
+          !existing.expiresAt.isAfter(now)) {
+        continue;
+      }
+      if (_semanticKey(
+            type: existing.type,
+            operations: existing.operations,
+            dataOperations: existing.dataOperations,
+          ) ==
+          semanticKey) {
+        return existing;
+      }
+    }
+    if (scopeId != null) {
+      for (final row in recent) {
+        final existing = _decodePlan(row);
+        if (existing == null ||
+            existing.type != type ||
+            existing.status != AiActionPlanStatus.applied ||
+            existing.scopeId != scopeId) {
+          continue;
+        }
+        if (_semanticKey(
+              type: existing.type,
+              operations: existing.operations,
+              dataOperations: existing.dataOperations,
+            ) ==
+            semanticKey) {
+          return existing;
+        }
+      }
+    }
     final plan = AiActionPlan(
       id: _newId(),
       bookId: bookId,
@@ -122,10 +206,15 @@ class AiActionPlanStore {
       type: type,
       summary: summary,
       operations: List.unmodifiable(operations),
+      dataOperations: List.unmodifiable(dataOperations),
+      scopeId: scopeId,
       status: AiActionPlanStatus.awaitingConfirmation,
       createdAt: now,
       expiresAt: now.add(timeToLive),
     );
+    if (AiActionPlan.tryParse(plan.toJson()) == null) {
+      throw const AiActionException('修改计划结构无效。');
+    }
     await _db.customStatement(
       '''
 INSERT INTO ai_action_plans (
@@ -221,12 +310,17 @@ WHERE id = ? AND book_id = ? AND status = ? AND revision = ?
     return updated == 1;
   }
 
-  Future<bool> markApplied(String id, {required String bookId}) async {
+  Future<bool> markApplied(
+    String id, {
+    required String bookId,
+    String? executionId,
+  }) async {
     final updated = await _db.customUpdate(
       '''
 UPDATE ai_action_plans
 SET status = ?, error_message = NULL, applied_at = ?
 WHERE id = ? AND book_id = ? AND status = ?
+${executionId == null ? '' : 'AND execution_id = ?'}
 ''',
       variables: [
         Variable<String>(AiActionPlanStatus.applied.name),
@@ -234,18 +328,24 @@ WHERE id = ? AND book_id = ? AND status = ?
         Variable<String>(id),
         Variable<String>(bookId),
         Variable<String>(AiActionPlanStatus.executing.name),
+        if (executionId != null) Variable<String>(executionId),
       ],
       updates: {},
     );
     return updated == 1;
   }
 
-  Future<void> markStale(String id, {required String bookId}) {
+  Future<void> markStale(
+    String id, {
+    required String bookId,
+    String? executionId,
+  }) {
     return _updateStatus(
       id,
       bookId: bookId,
       status: AiActionPlanStatus.stale,
-      errorMessage: '交易在预览后发生了变化，请重新生成修改计划。',
+      errorMessage: '数据在预览后发生了变化，请重新生成修改计划。',
+      executionId: executionId,
     );
   }
 
@@ -253,12 +353,14 @@ WHERE id = ? AND book_id = ? AND status = ?
     String id, {
     required String bookId,
     required String message,
+    String? executionId,
   }) {
     return _updateStatus(
       id,
       bookId: bookId,
       status: AiActionPlanStatus.failed,
       errorMessage: message,
+      executionId: executionId,
     );
   }
 
@@ -418,12 +520,14 @@ WHERE id = ? AND book_id = ? AND status = ? AND revision = ?
     required AiActionPlanStatus status,
     String? errorMessage,
     DateTime? appliedAt,
+    String? executionId,
   }) async {
     await _db.customUpdate(
       '''
 UPDATE ai_action_plans
 SET status = ?, error_message = ?, applied_at = ?
 WHERE id = ? AND book_id = ?
+${executionId == null ? '' : 'AND execution_id = ?'}
 ''',
       variables: [
         Variable<String>(status.name),
@@ -433,6 +537,7 @@ WHERE id = ? AND book_id = ?
             : Variable<int>(appliedAt.millisecondsSinceEpoch),
         Variable<String>(id),
         Variable<String>(bookId),
+        if (executionId != null) Variable<String>(executionId),
       ],
       updates: {},
     );
@@ -443,14 +548,20 @@ WHERE id = ? AND book_id = ?
       final decoded = jsonDecode(row.read<String>('plan_json'));
       final plan = AiActionPlan.tryParse(decoded);
       if (plan == null) return null;
-      if (plan.operations.length > 50) return null;
+      final storedType = AiActionType.tryParse(row.read<String>('action_type'));
+      if (storedType == null || storedType != plan.type) return null;
+      if (plan.operations.length + plan.dataOperations.length > 50) {
+        return null;
+      }
       return AiActionPlan(
         id: plan.id,
         bookId: plan.bookId,
         conversationId: plan.conversationId,
-        type: AiActionType.fromStorage(row.read<String>('action_type')),
+        type: storedType,
         summary: row.read<String>('summary'),
         operations: plan.operations,
+        dataOperations: plan.dataOperations,
+        scopeId: plan.scopeId,
         status: AiActionPlanStatus.fromStorage(row.read<String>('status')),
         revision: row.read<int>('revision'),
         createdAt: _fromEpoch(row.read<int>('created_at')),
@@ -499,5 +610,25 @@ WHERE id = ? AND book_id = ?
   static String _displayText(String? value) {
     final text = value?.trim() ?? '';
     return text.isEmpty ? '未填写描述' : text;
+  }
+
+  static String _semanticKey({
+    required AiActionType type,
+    required List<AiTransactionOperation> operations,
+    required List<AiDataOperation> dataOperations,
+  }) {
+    return jsonEncode({
+      'type': type.wireName,
+      'operations': [
+        for (final operation in operations) operation.toJson(),
+      ],
+      'data_operations': [
+        for (final operation in dataOperations)
+          if (operation.mutation == AiDataMutation.create)
+            (operation.toJson()..remove('target_id'))
+          else
+            operation.toJson(),
+      ],
+    });
   }
 }

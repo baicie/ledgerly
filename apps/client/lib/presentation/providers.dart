@@ -121,6 +121,7 @@ final ledgerAppServiceProvider = Provider<LedgerAppService>((ref) {
   return LedgerAppService(
     ref.watch(ledgerRepositoryProvider),
     bookId: ref.watch(selectedBookIdProvider),
+    budgetRepository: ref.watch(localBudgetRepositoryProvider),
   );
 });
 
@@ -808,6 +809,8 @@ void invalidateLedgerViews(WidgetRef ref) {
   ref.invalidate(recurringCatchUpProvider);
   ref.invalidate(localMonthBudgetProgressProvider);
   ref.invalidate(localReportTrendProvider);
+  ref.invalidate(categoryAccountsProvider('expense'));
+  ref.invalidate(categoryAccountsProvider('income'));
 }
 
 String formatMinor(BigInt minor) {

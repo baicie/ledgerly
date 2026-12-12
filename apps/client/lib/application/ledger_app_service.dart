@@ -2,15 +2,21 @@ import 'package:ledger_domain/ledger_domain.dart' as domain;
 
 import '../data/database.dart';
 import '../data/ledger_repository.dart';
+import '../data/local_budget_repository.dart';
 import '../domain/default_categories.dart';
 import '../domain/ids.dart';
 import '../l10n/l10n.dart';
 
 class LedgerAppService {
-  LedgerAppService(this._repo, {String bookId = defaultBookId})
-      : bookId = domain.BookId(bookId);
+  LedgerAppService(
+    this._repo, {
+    String bookId = defaultBookId,
+    LocalBudgetRepository? budgetRepository,
+  })  : bookId = domain.BookId(bookId),
+        _budgets = budgetRepository;
 
   final LedgerRepository _repo;
+  final LocalBudgetRepository? _budgets;
   static const factory = domain.TransactionFactory();
   final domain.BookId bookId;
 
@@ -112,11 +118,14 @@ class LedgerAppService {
     String? description,
     DateTime? occurredAt,
     String? source,
+    String? clientEventId,
+    String? sourceEventFingerprint,
   }) async {
     final accounts = await _repo.listAccounts(bookId.value);
     final from = _asDomain(accounts.firstWhere((a) => a.id == fromAccountId));
     final to = _asDomain(accounts.firstWhere((a) => a.id == toAccountId));
-    final mutationId = _repo.newId();
+    final mutationId =
+        _resolveMutationId(source: source, clientEventId: clientEventId);
     final tx = factory.transfer(
       id: domain.TransactionId(_repo.newId()),
       bookId: bookId,
@@ -129,8 +138,13 @@ class LedgerAppService {
       ),
       description: description,
       source: source,
+      sourceEventFingerprint: sourceEventFingerprint,
     );
-    await _repo.saveDomainTransaction(tx, mutationId: mutationId);
+    await _repo.saveDomainTransaction(
+      tx,
+      mutationId: mutationId,
+      sourceEventFingerprint: sourceEventFingerprint,
+    );
   }
 
   Future<void> updateExpense({
@@ -357,6 +371,84 @@ class LedgerAppService {
       name: name,
       type: type,
     );
+  }
+
+  Future<void> renameAccount({
+    required String accountId,
+    required String name,
+  }) {
+    final normalized = name.trim();
+    if (normalized.isEmpty) {
+      throw ArgumentError.value(name, 'name', '账户名称不能为空');
+    }
+    if (normalized.length > 40) {
+      throw ArgumentError.value(name, 'name', '账户名称不能超过 40 个字符');
+    }
+    return _repo.renameLocalAccount(id: accountId, name: normalized);
+  }
+
+  Future<void> createBudget({
+    required String id,
+    required String name,
+    required BigInt amountMinor,
+    required String categoryAccountId,
+  }) {
+    final budgets = _budgets;
+    if (budgets == null) {
+      throw StateError('budget repository is not configured');
+    }
+    final normalized = _budgetName(name);
+    if (amountMinor <= BigInt.zero) {
+      throw ArgumentError.value(amountMinor, 'amountMinor', '预算必须大于 0');
+    }
+    return budgets.insert(
+      id: id,
+      bookId: bookId.value,
+      name: normalized,
+      amountMinor: amountMinor,
+      categoryAccountId: categoryAccountId,
+    );
+  }
+
+  Future<void> updateBudget({
+    required String id,
+    required String name,
+    required BigInt amountMinor,
+    required String categoryAccountId,
+  }) {
+    final budgets = _budgets;
+    if (budgets == null) {
+      throw StateError('budget repository is not configured');
+    }
+    if (amountMinor <= BigInt.zero) {
+      throw ArgumentError.value(amountMinor, 'amountMinor', '预算必须大于 0');
+    }
+    return budgets.update(
+      id: id,
+      bookId: bookId.value,
+      name: _budgetName(name),
+      amountMinor: amountMinor,
+      categoryAccountId: categoryAccountId,
+    );
+  }
+
+  Future<void> deleteBudget(String id) {
+    final budgets = _budgets;
+    if (budgets == null) {
+      throw StateError('budget repository is not configured');
+    }
+    return budgets.deleteForBook(id: id, bookId: bookId.value);
+  }
+
+  String _budgetName(String name) {
+    final normalized = name.trim();
+    if (normalized.isEmpty) {
+      throw ArgumentError.value(name, 'name', '预算名称不能为空');
+    }
+    if (normalized.length > 40) {
+      throw ArgumentError.value(name, 'name', '预算名称不能超过 40 个字符');
+    }
+    return normalized;
   }
 
   Future<String> createCategory({

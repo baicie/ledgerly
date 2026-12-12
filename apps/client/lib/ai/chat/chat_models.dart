@@ -197,6 +197,7 @@ class ChatTransactionRef {
     required this.kind,
     required this.amount,
     this.reference,
+    this.candidateTool,
     this.description,
     this.categoryName,
     this.accountName,
@@ -209,6 +210,7 @@ class ChatTransactionRef {
   final String kind;
   final String amount;
   final String? reference;
+  final String? candidateTool;
   final String? description;
   final String? categoryName;
   final String? accountName;
@@ -220,6 +222,7 @@ class ChatTransactionRef {
       'kind': kind,
       'amount': amount,
       if (reference != null) 'reference': reference,
+      if (candidateTool != null) 'candidate_tool': candidateTool,
       if (description != null) 'description': description,
       if (categoryName != null) 'category': categoryName,
       if (accountName != null) 'account': accountName,
@@ -242,6 +245,7 @@ class ChatTransactionRef {
       kind: kind ?? 'expense',
       amount: amount,
       reference: map['reference']?.toString(),
+      candidateTool: map['candidate_tool']?.toString(),
       description: map['description']?.toString(),
       categoryName: map['category']?.toString(),
       accountName: map['account']?.toString(),
@@ -439,16 +443,20 @@ class ChatMessageStructured {
     this.draft,
     this.action,
     this.actionPlanId,
+    this.actionPlanIds = const [],
     this.ambiguousCandidates = const [],
     this.toolNames = const [],
+    this.autoExecuted = const [],
   });
 
   final List<ChatSource> sources;
   final AiTransactionDraft? draft;
   final ChatAction? action;
   final String? actionPlanId;
+  final List<String> actionPlanIds;
   final List<ChatTransactionRef> ambiguousCandidates;
   final List<String> toolNames;
+  final List<String> autoExecuted;
 
   Map<String, Object?> toJson() {
     return {
@@ -457,11 +465,13 @@ class ChatMessageStructured {
       if (draft != null) 'draft': draft!.toJson(),
       if (action != null) 'action': action!.toJson(),
       if (actionPlanId != null) 'action_plan_id': actionPlanId,
+      if (actionPlanIds.isNotEmpty) 'action_plan_ids': actionPlanIds,
       if (ambiguousCandidates.isNotEmpty)
         'ambiguous_candidates': [
           for (final candidate in ambiguousCandidates) candidate.toJson(),
         ],
       if (toolNames.isNotEmpty) 'tools': toolNames,
+      if (autoExecuted.isNotEmpty) 'auto_executed': autoExecuted,
     };
   }
 
@@ -480,6 +490,19 @@ class ChatMessageStructured {
   static ChatMessageStructured fromJson(Object? raw) {
     final map = _asStringMap(raw);
     if (map == null) return const ChatMessageStructured();
+    final actionPlanId = map['action_plan_id']?.toString();
+    final actionPlanIds = <String>[
+      if (map['action_plan_ids'] is List)
+        for (final id in map['action_plan_ids'] as List)
+          if (id.toString().trim().isNotEmpty) id.toString().trim(),
+      if (actionPlanId != null &&
+          actionPlanId.trim().isNotEmpty &&
+          !(map['action_plan_ids'] is List &&
+              (map['action_plan_ids'] as List)
+                  .map((id) => id.toString())
+                  .contains(actionPlanId)))
+        actionPlanId.trim(),
+    ];
     return ChatMessageStructured(
       sources: [
         if (map['sources'] is List)
@@ -488,7 +511,8 @@ class ChatMessageStructured {
       ],
       draft: AiTransactionDraft.tryParse(map['draft']),
       action: ChatAction.tryParse(map['action']),
-      actionPlanId: map['action_plan_id']?.toString(),
+      actionPlanId: actionPlanId,
+      actionPlanIds: actionPlanIds,
       ambiguousCandidates: [
         if (map['ambiguous_candidates'] is List)
           for (final candidate in map['ambiguous_candidates'] as List)
@@ -499,6 +523,11 @@ class ChatMessageStructured {
         if (map['tools'] is List)
           for (final tool in map['tools'] as List)
             if (tool.toString().trim().isNotEmpty) tool.toString().trim(),
+      ],
+      autoExecuted: [
+        if (map['auto_executed'] is List)
+          for (final item in map['auto_executed'] as List)
+            if (item.toString().trim().isNotEmpty) item.toString().trim(),
       ],
     );
   }

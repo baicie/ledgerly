@@ -80,6 +80,9 @@ class PlatformAiSettingsStore implements AiSettingsStore {
           AiProviderKind.infer(baseUrl: baseUrl),
       promptPreset: AiPromptPreset.tryParse(config['promptPreset'] as String?),
       customSystemPrompt: (config['customSystemPrompt'] as String?) ?? '',
+      chatExecutionMode: AiChatExecutionMode.tryParse(
+        config['chatExecutionMode'] as String?,
+      ),
     );
   }
 
@@ -106,6 +109,7 @@ class PlatformAiSettingsStore implements AiSettingsStore {
         'autoGenerate': settings.autoGenerate,
         'promptPreset': settings.promptPreset.name,
         'customSystemPrompt': settings.customSystemPrompt,
+        'chatExecutionMode': settings.chatExecutionMode.name,
       }),
     );
     if (!written) {
@@ -151,6 +155,7 @@ class AiSettingsController extends ChangeNotifier {
       provider: settings.provider,
       promptPreset: settings.promptPreset,
       customSystemPrompt: settings.customSystemPrompt.trim(),
+      chatExecutionMode: settings.chatExecutionMode,
     );
     await _store.write(normalized);
     if (_disposed) return;

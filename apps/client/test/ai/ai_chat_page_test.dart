@@ -74,6 +74,34 @@ void main() {
     expect(find.textContaining('报表上下文'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('autonomous banner can pause auto-apply immediately', (
+    tester,
+  ) async {
+    final harness = await _ChatHarness.create(
+      settings: const AiSettings(
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-v4-flash',
+        autoGenerate: true,
+        chatExecutionMode: AiChatExecutionMode.autonomous,
+      ),
+    );
+    addTearDown(harness.dispose);
+
+    await tester.pumpWidget(harness.build(const AiChatPage()));
+    await tester.pumpAndSettle();
+    expect(find.text('完全自主模式已开启'), findsOneWidget);
+
+    await tester.tap(find.text('暂停自动执行'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('完全自主模式已开启'), findsNothing);
+    expect(
+      harness.store.value.chatExecutionMode,
+      AiChatExecutionMode.confirm,
+    );
+  });
 }
 
 class _ChatHarness {

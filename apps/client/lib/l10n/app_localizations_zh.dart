@@ -727,6 +727,40 @@ class AppLocalizationsZh extends AppLocalizations {
   String get aiPromptPresetCustomSubtitle => '使用你自己的系统提示词。仍会要求模型只输出 JSON。';
 
   @override
+  String get aiChatModeTitle => '对话写入权限';
+
+  @override
+  String get aiChatModeConfirm => '每次确认';
+
+  @override
+  String get aiChatModeAutonomous => '完全自主';
+
+  @override
+  String get aiChatModeConfirmSubtitle => 'AI 只生成预览，由你点击计划卡确认后写入。';
+
+  @override
+  String get aiChatModeAutonomousSubtitle => 'AI 在本地校验通过后直接执行新增或修改，删除仍需计划卡确认。';
+
+  @override
+  String get aiChatModeEnableTitle => '开启完全自主模式？';
+
+  @override
+  String get aiChatModeEnableBody =>
+      'AI 会直接新增或修改当前账本的交易、预算、分类或账户；删除仍逐项确认。客户端会重新校验账本、金额、版本和事务。';
+
+  @override
+  String get aiChatModeWarning => '自主模式会直接写账本；删除仍保留计划卡确认。目标不明确或本地校验失败时会停下来。';
+
+  @override
+  String get aiChatAutonomousActive => '完全自主模式已开启';
+
+  @override
+  String get aiChatAutonomousPause => '暂停自动执行';
+
+  @override
+  String get aiChatAutoExecutedTitle => '已自动执行';
+
+  @override
   String get aiCustomSystemPrompt => '自定义系统提示词';
 
   @override
@@ -3121,6 +3155,66 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get aiActionPlanRemoveTarget => '移除此笔';
+
+  @override
+  String get aiActionEntityBudget => '预算';
+
+  @override
+  String get aiActionEntityCategory => '分类';
+
+  @override
+  String get aiActionEntityAccount => '账户';
+
+  @override
+  String get aiActionEntityTransaction => '交易';
+
+  @override
+  String get aiActionMutationCreate => '新增';
+
+  @override
+  String get aiActionMutationUpdate => '修改';
+
+  @override
+  String get aiActionMutationDelete => '删除';
+
+  @override
+  String get aiActionDataFieldName => '名称';
+
+  @override
+  String get aiActionDataFieldAmount => '金额';
+
+  @override
+  String get aiActionDataFieldCategory => '分类';
+
+  @override
+  String get aiActionDataFieldParent => '父分类';
+
+  @override
+  String get aiActionDataFieldType => '类型';
+
+  @override
+  String get aiActionDataFieldAccount => '账户';
+
+  @override
+  String get aiActionDataFieldToAccount => '转入账户';
+
+  @override
+  String get aiActionDataFieldDescription => '描述';
+
+  @override
+  String get aiActionDataFieldDate => '日期';
+
+  @override
+  String get aiActionPlanConfirmCreate => '确认新增';
+
+  @override
+  String get aiActionPlanBudgetDeleteHint => '只会删除本机预算目标，不影响历史流水。';
+
+  @override
+  String get aiActionPlanCategoryHint => '分类修改会先写入本机，并进入现有同步队列。';
+
+  @override
+  String get aiActionPlanAccountHint => '账户修改会先写入本机，并进入现有同步队列。';
 
   @override
   String get askAiToModify => '让 AI 修改';

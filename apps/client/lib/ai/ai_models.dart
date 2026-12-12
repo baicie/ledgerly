@@ -90,6 +90,28 @@ enum AiProviderKind {
 
 enum AiWireProtocol { chatCompletions, messages, responses }
 
+enum AiChatExecutionMode {
+  confirm,
+  autonomous;
+
+  String get label => switch (this) {
+        confirm => L10n.current.aiChatModeConfirm,
+        autonomous => L10n.current.aiChatModeAutonomous,
+      };
+
+  String get subtitle => switch (this) {
+        confirm => L10n.current.aiChatModeConfirmSubtitle,
+        autonomous => L10n.current.aiChatModeAutonomousSubtitle,
+      };
+
+  static AiChatExecutionMode tryParse(String? raw) {
+    for (final mode in values) {
+      if (mode.name == raw) return mode;
+    }
+    return confirm;
+  }
+}
+
 class AiSettings {
   const AiSettings({
     required this.apiKey,
@@ -99,6 +121,7 @@ class AiSettings {
     this.provider = AiProviderKind.deepseek,
     this.promptPreset = AiPromptPreset.balanced,
     this.customSystemPrompt = '',
+    this.chatExecutionMode = AiChatExecutionMode.confirm,
   });
 
   static const defaultBaseUrl = 'https://api.deepseek.com';
@@ -120,8 +143,10 @@ class AiSettings {
   final AiProviderKind provider;
   final AiPromptPreset promptPreset;
   final String customSystemPrompt;
+  final AiChatExecutionMode chatExecutionMode;
 
   bool get isConfigured => apiKey.trim().isNotEmpty;
+  bool get isAutonomous => chatExecutionMode == AiChatExecutionMode.autonomous;
 
   String get resolvedPromptVersion {
     if (promptPreset == AiPromptPreset.custom) {
@@ -213,6 +238,7 @@ class AiSettings {
     AiProviderKind? provider,
     AiPromptPreset? promptPreset,
     String? customSystemPrompt,
+    AiChatExecutionMode? chatExecutionMode,
   }) {
     return AiSettings(
       apiKey: apiKey ?? this.apiKey,
@@ -222,6 +248,7 @@ class AiSettings {
       provider: provider ?? this.provider,
       promptPreset: promptPreset ?? this.promptPreset,
       customSystemPrompt: customSystemPrompt ?? this.customSystemPrompt,
+      chatExecutionMode: chatExecutionMode ?? this.chatExecutionMode,
     );
   }
 }

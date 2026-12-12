@@ -42,4 +42,34 @@ void main() {
     expect(prompt, contains('午餐'));
     expect(prompt, isNot(contains('secret-local-id')));
   });
+
+  test('tool context keeps the latest observations instead of the first four',
+      () {
+    final observations = [
+      for (var index = 1; index <= 16; index++)
+        ChatToolObservation(
+          tool: index == 16 ? 'latest-tool' : 'tool-$index',
+          arguments: const {},
+          result: {
+            'marker': index <= 4
+                ? 'DROP-$index'
+                : index == 16
+                    ? 'KEEP-LATEST'
+                    : 'middle-$index',
+          },
+        ),
+    ];
+
+    final prompt = ChatContextBuilder(
+      clock: () => DateTime(2026, 12, 11, 10),
+    ).buildUserPrompt(
+      question: '继续',
+      observations: observations,
+    );
+
+    expect(prompt, isNot(contains('DROP-1')));
+    expect(prompt, isNot(contains('DROP-4')));
+    expect(prompt, contains('middle-5'));
+    expect(prompt, contains('KEEP-LATEST'));
+  });
 }

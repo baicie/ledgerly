@@ -8,6 +8,7 @@ import 'package:ledgerly_client/ai/chat/action_plan_store.dart';
 import 'package:ledgerly_client/application/ledger_app_service.dart';
 import 'package:ledgerly_client/data/database.dart';
 import 'package:ledgerly_client/data/ledger_repository.dart';
+import 'package:ledgerly_client/data/local_budget_repository.dart';
 import 'package:ledgerly_client/domain/ids.dart';
 import 'package:ledgerly_client/presentation/ai_providers.dart';
 import 'package:ledgerly_client/presentation/widgets/ai_action_plan_card.dart';
@@ -190,6 +191,95 @@ void main() {
     final updated = await store.get(plan.id, bookId: defaultBookId);
     expect(updated!.operations, hasLength(1));
     expect(await ledger.watchSummariesSync(defaultBookId), hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('data plan card renders budget changes without transaction data',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final ledger = LedgerRepository(
+      db,
+      deviceIdLoader: () async => 'plan-data-device',
+    );
+    final budgets = LocalBudgetRepository(db);
+    final app = LedgerAppService(ledger, budgetRepository: budgets);
+    await ledger.seedIfEmpty();
+    final store = AiActionPlanStore(
+      db,
+      clock: () => DateTime.utc(2026, 12, 11, 10),
+    );
+    const summary = '新增「餐饮预算」：餐饮 ¥1500.00';
+    final plan = await store.createDataPlan(
+      conversationId: 'conversation-1',
+      bookId: defaultBookId,
+      type: AiActionType.createBudget,
+      summary: summary,
+      operations: const [
+        AiDataOperation(
+          entity: AiDataEntity.budget,
+          mutation: AiDataMutation.create,
+          summary: summary,
+          targetId: 'budget-1',
+          after: {
+            'name': '餐饮预算',
+            'amount_minor': '150000',
+            'category_name': '餐饮',
+          },
+        ),
+      ],
+    );
+    final executor = AiActionExecutor(
+      database: db,
+      ledgerRepository: ledger,
+      ledgerAppService: app,
+      planStore: store,
+      bookId: defaultBookId,
+      budgetRepository: budgets,
+      clock: () => DateTime.utc(2026, 12, 11, 10),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          aiActionPlanProvider.overrideWith((ref, planId) async => plan),
+          aiActionPlanStoreProvider.overrideWithValue(store),
+          aiActionExecutorProvider.overrideWithValue(executor),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AiActionPlanCard(planId: plan.id),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('预算 · 新增'), findsOneWidget);
+    expect(find.textContaining('金额：1500.00'), findsOneWidget);
+    expect(find.text('确认新增'), findsOneWidget);
+
+    final confirmButton = find.byKey(
+      Key('ai-action-plan-confirm-${plan.id}'),
+    );
+    await tester.ensureVisible(confirmButton);
+    await tester.tap(confirmButton);
+    await tester.pumpAndSettle();
+
+    final applied = await store.get(plan.id, bookId: defaultBookId);
+    expect(
+      applied!.status,
+      AiActionPlanStatus.applied,
+      reason: '${applied.status} ${applied.errorMessage}',
+    );
+    expect(await budgets.list(defaultBookId), hasLength(1));
     expect(tester.takeException(), isNull);
   });
 }

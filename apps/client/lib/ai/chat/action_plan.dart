@@ -4,23 +4,59 @@ import 'chat_models.dart';
 enum AiActionType {
   updateTransaction,
   deleteTransaction,
-  batchUpdateTransaction;
+  batchUpdateTransaction,
+  createTransaction,
+  createBudget,
+  updateBudget,
+  deleteBudget,
+  createCategory,
+  updateCategory,
+  createAccount,
+  updateAccount;
 
   String get wireName => switch (this) {
         updateTransaction => 'update_transaction',
         deleteTransaction => 'delete_transaction',
         batchUpdateTransaction => 'batch_update_transaction',
+        createTransaction => 'create_transaction',
+        createBudget => 'create_budget',
+        updateBudget => 'update_budget',
+        deleteBudget => 'delete_budget',
+        createCategory => 'create_category',
+        updateCategory => 'update_category',
+        createAccount => 'create_account',
+        updateAccount => 'update_account',
       };
 
   static AiActionType fromStorage(String? value) {
+    return tryParse(value) ?? updateTransaction;
+  }
+
+  static AiActionType? tryParse(String? value) {
     return switch (value) {
       'delete_transaction' || 'deleteTransaction' => deleteTransaction,
       'batch_update_transaction' ||
       'batchUpdateTransaction' =>
         batchUpdateTransaction,
-      _ => updateTransaction,
+      'create_transaction' || 'createTransaction' => createTransaction,
+      'create_budget' || 'createBudget' => createBudget,
+      'update_budget' || 'updateBudget' => updateBudget,
+      'delete_budget' || 'deleteBudget' => deleteBudget,
+      'create_category' || 'createCategory' => createCategory,
+      'update_category' || 'updateCategory' => updateCategory,
+      'create_account' || 'createAccount' => createAccount,
+      'update_account' || 'updateAccount' => updateAccount,
+      'update_transaction' || 'updateTransaction' => updateTransaction,
+      _ => null,
     };
   }
+
+  bool get isBudget =>
+      this == createBudget || this == updateBudget || this == deleteBudget;
+
+  bool get isCategory => this == createCategory || this == updateCategory;
+
+  bool get isAccount => this == createAccount || this == updateAccount;
 }
 
 enum AiActionPlanStatus {
@@ -48,6 +84,49 @@ enum AiTransactionField {
   category,
   account,
   toAccount,
+}
+
+enum AiDataEntity {
+  transaction,
+  budget,
+  category,
+  account;
+
+  static AiDataEntity? tryParse(String? value) {
+    for (final entity in values) {
+      if (entity.name == value) return entity;
+    }
+    return null;
+  }
+}
+
+enum AiDataMutation {
+  create,
+  update,
+  delete;
+
+  static AiDataMutation? tryParse(String? value) {
+    for (final mutation in values) {
+      if (mutation.name == value) return mutation;
+    }
+    return null;
+  }
+}
+
+class AiDataChange {
+  const AiDataChange({
+    required this.field,
+    required this.before,
+    required this.after,
+  });
+
+  final String field;
+  final String before;
+  final String after;
+
+  Map<String, Object?> toJson() {
+    return {'field': field, 'before': before, 'after': after};
+  }
 }
 
 class AiTransactionChange {
@@ -392,6 +471,102 @@ class AiTransactionOperation {
   }
 }
 
+class AiDataOperation {
+  const AiDataOperation({
+    required this.entity,
+    required this.mutation,
+    required this.summary,
+    this.targetId,
+    this.before = const {},
+    this.after = const {},
+  });
+
+  final AiDataEntity entity;
+  final AiDataMutation mutation;
+  final String summary;
+  final String? targetId;
+  final Map<String, Object?> before;
+  final Map<String, Object?> after;
+
+  bool get isStructurallyValid {
+    if (summary.trim().isEmpty) return false;
+    if (mutation == AiDataMutation.create &&
+        entity == AiDataEntity.budget &&
+        (targetId?.trim().isEmpty ?? true)) {
+      return false;
+    }
+    return switch (mutation) {
+      AiDataMutation.create => after.isNotEmpty,
+      AiDataMutation.update => targetId?.trim().isNotEmpty == true &&
+          before.isNotEmpty &&
+          after.isNotEmpty,
+      AiDataMutation.delete =>
+        targetId?.trim().isNotEmpty == true && before.isNotEmpty,
+    };
+  }
+
+  List<AiDataChange> get changes {
+    final keys = mutation == AiDataMutation.create
+        ? after.keys
+        : mutation == AiDataMutation.delete
+            ? before.keys
+            : {
+                ...before.keys,
+                ...after.keys,
+              };
+    return [
+      for (final key in keys)
+        if (_isDisplayedDataField(key) &&
+            (mutation != AiDataMutation.update ||
+                before[key]?.toString() != after[key]?.toString()))
+          AiDataChange(
+            field: key,
+            before: _displayDataValue(
+              key,
+              mutation == AiDataMutation.create ? null : before[key],
+            ),
+            after: _displayDataValue(
+              key,
+              mutation == AiDataMutation.delete ? null : after[key],
+            ),
+          ),
+    ];
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'entity': entity.name,
+      'mutation': mutation.name,
+      'summary': summary,
+      if (targetId != null) 'target_id': targetId,
+      if (before.isNotEmpty) 'before': before,
+      if (after.isNotEmpty) 'after': after,
+    };
+  }
+
+  static AiDataOperation? tryParse(Object? raw) {
+    final map = _asMap(raw);
+    if (map == null) return null;
+    final entity = AiDataEntity.tryParse(map['entity']?.toString());
+    final mutation = AiDataMutation.tryParse(map['mutation']?.toString());
+    final summary = map['summary']?.toString();
+    if (entity == null ||
+        mutation == null ||
+        summary == null ||
+        summary.trim().isEmpty) {
+      return null;
+    }
+    return AiDataOperation(
+      entity: entity,
+      mutation: mutation,
+      summary: summary,
+      targetId: map['target_id']?.toString(),
+      before: _asMap(map['before']) ?? const {},
+      after: _asMap(map['after']) ?? const {},
+    );
+  }
+}
+
 class AiActionPlan {
   const AiActionPlan({
     required this.id,
@@ -403,6 +578,8 @@ class AiActionPlan {
     required this.status,
     required this.createdAt,
     required this.expiresAt,
+    this.dataOperations = const [],
+    this.scopeId,
     this.revision = 0,
     this.errorMessage,
     this.executionId,
@@ -416,6 +593,8 @@ class AiActionPlan {
   final AiActionType type;
   final String summary;
   final List<AiTransactionOperation> operations;
+  final List<AiDataOperation> dataOperations;
+  final String? scopeId;
   final AiActionPlanStatus status;
   final int revision;
   final DateTime createdAt;
@@ -425,7 +604,7 @@ class AiActionPlan {
   final DateTime? executionStartedAt;
   final DateTime? appliedAt;
 
-  int get targetCount => operations.length;
+  int get targetCount => operations.length + dataOperations.length;
 
   bool get canConfirm =>
       status == AiActionPlanStatus.awaitingConfirmation &&
@@ -448,6 +627,8 @@ class AiActionPlan {
       type: type,
       summary: summary ?? this.summary,
       operations: operations,
+      dataOperations: dataOperations,
+      scopeId: scopeId,
       status: status ?? this.status,
       revision: revision ?? this.revision,
       createdAt: createdAt,
@@ -463,8 +644,9 @@ class AiActionPlan {
   Map<String, Object?> toModelJson() {
     return {
       'status': 'action_plan_ready',
-      'requires_confirmation': true,
-      'action_plan_id': id,
+      'confirmation_owner': 'client',
+      'next_step': 'render_action_plan_card',
+      'do_not_reconfirm': true,
       'action_type': type.wireName,
       'summary': _truncateText(summary, 160),
       'target_count': targetCount,
@@ -474,6 +656,15 @@ class AiActionPlan {
           for (final change in operation.changes)
             {
               'field': change.field.name,
+              'before': _truncateText(change.before, 80),
+              'after': _truncateText(change.after, 80),
+            },
+        for (final operation in dataOperations)
+          for (final change in operation.changes)
+            {
+              'entity': operation.entity.name,
+              'mutation': operation.mutation.name,
+              'field': change.field,
               'before': _truncateText(change.before, 80),
               'after': _truncateText(change.after, 80),
             },
@@ -489,6 +680,10 @@ class AiActionPlan {
       'action_type': type.wireName,
       'summary': summary,
       'operations': [for (final operation in operations) operation.toJson()],
+      'data_operations': [
+        for (final operation in dataOperations) operation.toJson(),
+      ],
+      if (scopeId != null) 'scope_id': scopeId,
       'status': status.name,
       'revision': revision,
       'created_at': createdAt.toUtc().toIso8601String(),
@@ -507,14 +702,24 @@ class AiActionPlan {
     final bookId = map['book_id']?.toString();
     final conversationId = map['conversation_id']?.toString();
     final summary = map['summary']?.toString();
+    final type = AiActionType.tryParse(map['action_type']?.toString());
     final createdAt = DateTime.tryParse(map['created_at']?.toString() ?? '');
     final expiresAt = DateTime.tryParse(map['expires_at']?.toString() ?? '');
+    final rawOperations = map['operations'];
+    final rawDataOperations = map['data_operations'];
+    if ((rawOperations != null && rawOperations is! List) ||
+        (rawDataOperations != null && rawDataOperations is! List)) {
+      return null;
+    }
     final operations = [
-      if (map['operations'] is List)
-        for (final rawOperation in map['operations'] as List)
-          if (AiTransactionOperation.tryParse(rawOperation)
-              case final operation?)
-            operation,
+      for (final rawOperation in (rawOperations as List?) ?? const [])
+        if (AiTransactionOperation.tryParse(rawOperation) case final operation?)
+          operation,
+    ];
+    final dataOperations = [
+      for (final rawOperation in (rawDataOperations as List?) ?? const [])
+        if (AiDataOperation.tryParse(rawOperation) case final operation?)
+          operation,
     ];
     if (id == null ||
         id.isEmpty ||
@@ -522,22 +727,31 @@ class AiActionPlan {
         bookId.isEmpty ||
         conversationId == null ||
         conversationId.isEmpty ||
+        type == null ||
         summary == null ||
         createdAt == null ||
         expiresAt == null ||
-        operations.isEmpty ||
+        operations.length != (rawOperations?.length ?? 0) ||
+        dataOperations.length != (rawDataOperations?.length ?? 0) ||
+        (operations.isEmpty && dataOperations.isEmpty) ||
         operations.any(
           (operation) => !operation.patch.isStructurallyValid,
-        )) {
+        ) ||
+        dataOperations.any(
+          (operation) => !operation.isStructurallyValid,
+        ) ||
+        !_isPlanShapeValid(type, operations, dataOperations)) {
       return null;
     }
     return AiActionPlan(
       id: id,
       bookId: bookId,
       conversationId: conversationId,
-      type: AiActionType.fromStorage(map['action_type']?.toString()),
+      type: type,
       summary: summary,
       operations: operations,
+      dataOperations: dataOperations,
+      scopeId: map['scope_id']?.toString(),
       status: AiActionPlanStatus.fromStorage(map['status']?.toString()),
       revision: int.tryParse(map['revision']?.toString() ?? '') ?? 0,
       createdAt: createdAt,
@@ -584,6 +798,83 @@ Map<String, dynamic>? _asMap(Object? raw) {
 String _truncateText(String value, int maxLength) {
   if (value.length <= maxLength) return value;
   return '${value.substring(0, maxLength)}…';
+}
+
+bool _isDisplayedDataField(String key) {
+  return const {
+    'name',
+    'type',
+    'kind',
+    'amount_minor',
+    'category_name',
+    'parent_name',
+    'account_name',
+    'to_account_name',
+    'description',
+    'occurred_at',
+  }.contains(key);
+}
+
+String _displayDataValue(String key, Object? value) {
+  if (value == null) return '（空）';
+  final text = value.toString().trim();
+  if (text.isEmpty) return '（空）';
+  return switch (key) {
+    'amount_minor' => formatChatAmount(BigInt.tryParse(text) ?? BigInt.zero),
+    'occurred_at' => text.length >= 10 ? text.substring(0, 10) : text,
+    'kind' => switch (text) {
+        'expense' => '支出',
+        'income' => '收入',
+        'transfer' => '转账',
+        _ => text,
+      },
+    'type' => switch (text) {
+        'expense' => '支出',
+        'income' => '收入',
+        'asset' => '资产',
+        'liability' => '负债',
+        _ => text,
+      },
+    _ => text,
+  };
+}
+
+bool _isPlanShapeValid(
+  AiActionType type,
+  List<AiTransactionOperation> operations,
+  List<AiDataOperation> dataOperations,
+) {
+  if (dataOperations.isEmpty) {
+    return switch (type) {
+      AiActionType.updateTransaction ||
+      AiActionType.deleteTransaction =>
+        operations.length == 1,
+      AiActionType.batchUpdateTransaction => operations.isNotEmpty,
+      _ => false,
+    };
+  }
+  if (operations.isNotEmpty || dataOperations.length != 1) return false;
+  final operation = dataOperations.single;
+  return switch (type) {
+    AiActionType.createTransaction =>
+      operation.entity == AiDataEntity.transaction &&
+          operation.mutation == AiDataMutation.create,
+    AiActionType.createBudget => operation.entity == AiDataEntity.budget &&
+        operation.mutation == AiDataMutation.create,
+    AiActionType.updateBudget => operation.entity == AiDataEntity.budget &&
+        operation.mutation == AiDataMutation.update,
+    AiActionType.deleteBudget => operation.entity == AiDataEntity.budget &&
+        operation.mutation == AiDataMutation.delete,
+    AiActionType.createCategory => operation.entity == AiDataEntity.category &&
+        operation.mutation == AiDataMutation.create,
+    AiActionType.updateCategory => operation.entity == AiDataEntity.category &&
+        operation.mutation == AiDataMutation.update,
+    AiActionType.createAccount => operation.entity == AiDataEntity.account &&
+        operation.mutation == AiDataMutation.create,
+    AiActionType.updateAccount => operation.entity == AiDataEntity.account &&
+        operation.mutation == AiDataMutation.update,
+    _ => false,
+  };
 }
 
 PatchValue<T> _patch<T>(

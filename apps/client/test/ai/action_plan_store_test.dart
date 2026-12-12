@@ -67,7 +67,8 @@ void main() {
     expect(plan.status, AiActionPlanStatus.awaitingConfirmation);
     expect(plan.operations.single.baseVersion, target.version);
     expect(plan.toModelJson().toString(), isNot(contains(target.id)));
-    expect(plan.toModelJson()['action_plan_id'], plan.id);
+    expect(plan.toModelJson().toString(), isNot(contains(plan.id)));
+    expect(plan.toModelJson()['confirmation_owner'], 'client');
 
     final loaded = await store.get(plan.id, bookId: defaultBookId);
     expect(loaded, isNotNull);
@@ -89,6 +90,35 @@ void main() {
     final applied = await store.get(plan.id, bookId: defaultBookId);
     expect(applied!.status, AiActionPlanStatus.applied);
     expect(applied.appliedAt, isNotNull);
+  });
+
+  test('reuses an identical unresolved plan in the same conversation',
+      () async {
+    final target = await createLunch();
+    final patch = AiTransactionPatch(
+      amountMinor: PatchValue<BigInt>.present(BigInt.from(4200)),
+    );
+    final first = await store.createUpdatePlan(
+      conversationId: 'conversation-1',
+      bookId: defaultBookId,
+      target: target,
+      patch: patch,
+    );
+    final second = await store.createUpdatePlan(
+      conversationId: 'conversation-1',
+      bookId: defaultBookId,
+      target: target,
+      patch: patch,
+    );
+
+    expect(second.id, first.id);
+    expect(
+      await store.listForConversation(
+        'conversation-1',
+        bookId: defaultBookId,
+      ),
+      hasLength(1),
+    );
   });
 
   test('marks an unconfirmed plan expired after its TTL', () async {

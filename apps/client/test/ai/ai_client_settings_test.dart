@@ -1,10 +1,14 @@
 import 'package:dio/dio.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledgerly_client/ai/ai_models.dart';
 import 'package:ledgerly_client/ai/ai_settings_store.dart';
 import 'package:ledgerly_client/ai/chat_client.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('settings store keeps the key out of the config copy', () async {
     final store = MemoryAiSettingsStore();
     final controller = AiSettingsController(store: store);
@@ -17,6 +21,7 @@ void main() {
         baseUrl: 'https://api.deepseek.com/',
         model: 'deepseek-v4-flash',
         autoGenerate: false,
+        chatExecutionMode: AiChatExecutionMode.autonomous,
       ),
     );
     expect(store.value.apiKey, 'sk-test');
@@ -24,6 +29,11 @@ void main() {
     expect(store.value.autoGenerate, isFalse);
     expect(store.value.provider, AiProviderKind.deepseek);
     expect(store.value.promptPreset, AiPromptPreset.balanced);
+    expect(
+      store.value.chatExecutionMode,
+      AiChatExecutionMode.autonomous,
+    );
+    expect(store.value.isAutonomous, isTrue);
     expect(AiSettings.validateBaseUrl('not-a-url'), isNotNull);
     expect(AiSettings.validateBaseUrl('https://api.deepseek.com'), isNull);
     expect(
@@ -47,6 +57,29 @@ void main() {
       ).withProvider(AiProviderKind.opencode).model,
       'deepseek-v4-flash',
     );
+  });
+
+  test('platform settings persist the autonomous mode safely', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final store = PlatformAiSettingsStore(
+      secureStorage: const FlutterSecureStorage(),
+      preferences: SharedPreferences.getInstance(),
+    );
+
+    await store.write(
+      const AiSettings(
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.deepseek.com',
+        model: 'deepseek-v4-flash',
+        autoGenerate: true,
+        chatExecutionMode: AiChatExecutionMode.autonomous,
+      ),
+    );
+    final restored = await store.read();
+
+    expect(restored.chatExecutionMode, AiChatExecutionMode.autonomous);
+    expect(restored.isAutonomous, isTrue);
   });
 
   test('deepseek requests disable thinking and map 401', () async {
