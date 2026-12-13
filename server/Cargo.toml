@@ -66,3 +66,10 @@ aws-sigv4 = "1.5"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+
+# 第三方依赖不带调试信息以减小 target 体积（自家 crate 保留调试信息）
+[profile.dev.package."*"]
+debug = false
+
+[profile.test.package."*"]
+debug = false
