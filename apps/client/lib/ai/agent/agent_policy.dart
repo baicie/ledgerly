@@ -27,8 +27,8 @@ AiPolicyLimits policyLimitsFromSettings(AiAutonomousPolicy policy) {
 }
 
 int _intMinor(BigInt value) {
-  if (value > BigInt.from(0x7fffffffffffffff)) {
-    return 0x7fffffffffffffff;
+  if (value > BigInt.from(0x1fffffffffffff)) {
+    return 0x1fffffffffffff;
   }
   return value.toInt();
 }

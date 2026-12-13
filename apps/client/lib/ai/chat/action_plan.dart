@@ -728,8 +728,8 @@ class AiActionPlan implements AiActionPlanPolicyView {
       final amount = BigInt.tryParse(raw?.toString() ?? '');
       if (amount != null) total += amount.abs();
     }
-    if (total > BigInt.from(0x7fffffffffffffff)) {
-      return 0x7fffffffffffffff;
+    if (total > BigInt.from(0x1fffffffffffff)) {
+      return 0x1fffffffffffff;
     }
     return total.toInt();
   }
