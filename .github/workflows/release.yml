@@ -224,7 +224,15 @@ jobs:
           cat > /tmp/notes.md <<EOF
           ## Ledgerly ${{ github.ref_name }}
 
-          ### v0.0.25 highlights
+          ### v0.0.26 highlights
+          - Choose a reasoning level for AI chat: fast, balanced, deep, or strict. The level adjusts model effort, timeout, tool rounds, and local plan validation without weakening write safety.
+          - Save and manage long-term preferences with four memory scopes: off, current conversation, current book, and all books. Candidate memories require review, and credentials, full card numbers, IDs, and attachment contents are rejected.
+          - Review agent runs, tool observations, and audit events locally. Every AI write now keeps a trace of its mode, risk, target, and result.
+          - Undo an executed AI plan. Undo creates a separate inverse plan with the same stale, idempotency, and audit protections as normal writes.
+          - Restore deleted transactions, create balanced adjustment entries, delete or merge categories, archive or merge accounts, and relink attachments through typed local plans.
+          - Account archiving is isolated per book and participates in sync. Preview and batch operations reuse batched entry loading, and slow tools now time out with a clear local error.
+
+          ### Previous v0.0.25 highlights
           - Fix autonomous continuation after choosing an ambiguous transaction candidate. The selected candidate now inherits the original write intent instead of stopping at the plan card.
           - Replace ad-hoc autonomous permission string matching with explicit turn intents and action policy states: read, preview, write, destructive, and continuation. The per-message tool budget is now twelve rounds.
           - Add AI write plans for recurring rules and merchant classification rules, plus attachment listing and deletion.
@@ -257,6 +265,10 @@ jobs:
           - Reuse the configured OpenAI-compatible provider and API key; the client still talks directly to the model endpoint.
 
           ### Client (cumulative)
+          - AI chat supports fast, balanced, deep, and strict reasoning levels, with matching tool budgets and local validation depth.
+          - Long-term preferences can be scoped to a conversation, the current book, or all books, and managed from the memory center.
+          - Executed AI plans can be undone through an audited inverse plan, including restored transactions and reverted budget, rule, category, account, and attachment changes.
+          - AI can prepare adjustment transactions, category delete/merge plans, account archive/merge plans, and attachment relinking in addition to ordinary ledger writes.
           - AI chat supports confirm and fully autonomous write modes. Autonomous writes require explicit user intent; deletes remain confirmation-only.
           - AI can prepare local changes for transaction creation, transaction updates, split expenses, refunds, budgets, categories, account names, recurring rules, merchant rules, and attachments, with rollback and stale checks.
           - AI can prepare update and delete plans for existing transactions, with local entity resolution, version checks, target removal, expiry, stale-state handling, and idempotent confirmation.
