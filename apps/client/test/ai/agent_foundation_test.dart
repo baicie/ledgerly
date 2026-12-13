@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledgerly_client/ai/agent/agent_intent.dart';
 import 'package:ledgerly_client/ai/agent/agent_loop.dart';
-import 'package:ledgerly_client/ai/agent/agent_policy.dart';
 import 'package:ledgerly_client/ai/agent/reasoning_level.dart';
 import 'package:ledgerly_client/ai/ai_models.dart';
 

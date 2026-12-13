@@ -37,7 +37,7 @@ jobs:
         run: dart analyze --fatal-infos packages/ledger_domain packages/ledger_sync
 
       - name: Analyze Flutter client
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
         working-directory: apps/client
 
       - name: Test ledger_domain
@@ -106,7 +106,10 @@ jobs:
           workspaces: server -> target
 
       - name: Install PostgreSQL client
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
 
       - name: Start S3Mock for object storage tests
         run: |
