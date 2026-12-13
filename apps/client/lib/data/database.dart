@@ -32,7 +32,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 14;
+  int get schemaVersion => 16;
 
   static const aiInsightsTableDdl = '''
 CREATE TABLE IF NOT EXISTS ai_insights (
@@ -172,6 +172,100 @@ CREATE INDEX IF NOT EXISTS idx_ai_action_plans_conversation
   ON ai_action_plans(conversation_id, created_at DESC);
 ''';
 
+  static const aiMemoriesTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_memories (
+  id TEXT NOT NULL PRIMARY KEY,
+  scope TEXT NOT NULL,
+  book_id TEXT,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  display_text TEXT NOT NULL,
+  status TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  source_conversation_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  expires_at INTEGER,
+  revision INTEGER NOT NULL DEFAULT 0
+);
+''';
+
+  static const aiMemoryEventsTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_memory_events (
+  id TEXT NOT NULL PRIMARY KEY,
+  memory_id TEXT NOT NULL,
+  event TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  created_at INTEGER NOT NULL
+);
+''';
+
+  static const aiAgentRunsTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_agent_runs (
+  id TEXT NOT NULL PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  book_id TEXT NOT NULL,
+  user_message_id TEXT NOT NULL,
+  reasoning_level TEXT NOT NULL,
+  execution_mode TEXT NOT NULL,
+  memory_mode TEXT NOT NULL,
+  intent TEXT NOT NULL,
+  status TEXT NOT NULL,
+  tool_rounds INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  failure_code TEXT
+);
+''';
+
+  static const aiToolObservationsTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_tool_observations (
+  id TEXT NOT NULL PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  arguments_json TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  result_visibility TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+''';
+
+  static const aiAuditEventsTableDdl = '''
+CREATE TABLE IF NOT EXISTS ai_audit_events (
+  id TEXT NOT NULL PRIMARY KEY,
+  book_id TEXT NOT NULL,
+  conversation_id TEXT,
+  plan_id TEXT,
+  actor TEXT NOT NULL,
+  execution_mode TEXT NOT NULL,
+  risk TEXT NOT NULL,
+  entity_json TEXT NOT NULL,
+  result TEXT NOT NULL,
+  failure_code TEXT,
+  autonomous INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+''';
+
+  static const aiAgentIndexesDdl = '''
+CREATE INDEX IF NOT EXISTS idx_ai_memories_scope_status
+  ON ai_memories(scope, status, book_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_memories_conversation
+  ON ai_memories(source_conversation_id, status);
+CREATE INDEX IF NOT EXISTS idx_ai_memory_events_memory
+  ON ai_memory_events(memory_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ai_agent_runs_book_started
+  ON ai_agent_runs(book_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_tool_observations_run
+  ON ai_tool_observations(run_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ai_audit_events_book_created
+  ON ai_audit_events(book_id, created_at DESC);
+''';
+
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
@@ -185,6 +279,12 @@ CREATE INDEX IF NOT EXISTS idx_ai_action_plans_conversation
           await customStatement(aiChatIndexesDdl);
           await customStatement(aiActionPlansTableDdl);
           await customStatement(aiActionPlanIndexesDdl);
+          await customStatement(aiMemoriesTableDdl);
+          await customStatement(aiMemoryEventsTableDdl);
+          await customStatement(aiAgentRunsTableDdl);
+          await customStatement(aiToolObservationsTableDdl);
+          await customStatement(aiAuditEventsTableDdl);
+          await customStatement(aiAgentIndexesDdl);
         },
         onUpgrade: (m, from, to) async {
           if (from < 2) {
@@ -257,6 +357,36 @@ CREATE INDEX IF NOT EXISTS idx_ai_action_plans_conversation
           if (from < 14) {
             await customStatement(aiActionPlansTableDdl);
             await customStatement(aiActionPlanIndexesDdl);
+          }
+          if (from < 15) {
+            await customStatement(aiMemoriesTableDdl);
+            await customStatement(aiMemoryEventsTableDdl);
+            await customStatement(aiAgentRunsTableDdl);
+            await customStatement(aiToolObservationsTableDdl);
+            await customStatement(aiAuditEventsTableDdl);
+            await customStatement(aiAgentIndexesDdl);
+          }
+          if (from < 16) {
+            final accountTables = await customSelect(
+              '''
+SELECT 1
+FROM sqlite_master
+WHERE type = 'table' AND name = 'accounts'
+LIMIT 1
+''',
+            ).get();
+            if (accountTables.isNotEmpty) {
+              final columns =
+                  await customSelect("PRAGMA table_info('accounts')").get();
+              final hasArchivedAt = columns.any(
+                (column) => column.read<String>('name') == 'archived_at',
+              );
+              if (!hasArchivedAt) {
+                await customStatement(
+                  'ALTER TABLE accounts ADD COLUMN archived_at INTEGER',
+                );
+              }
+            }
           }
         },
       );

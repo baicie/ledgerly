@@ -17,6 +17,7 @@ class Accounts extends Table {
   TextColumn get type => text()();
   TextColumn get currencyCode => text()();
   TextColumn get parentAccountId => text().nullable()();
+  DateTimeColumn get archivedAt => dateTime().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};

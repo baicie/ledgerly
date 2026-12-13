@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ai/chat/action_plan.dart';
+import '../../ai/chat/turn_intent.dart';
 import '../../l10n/l10n.dart';
 import '../ai_providers.dart';
 import '../design/ledgerly_theme.dart';
@@ -91,6 +92,16 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
               plan.summary,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
+            const SizedBox(height: 6),
+            Text(
+              '风险：${_riskLabel(plan.risk)} · '
+              '${plan.undoable ? '可撤销' : '删除后不可自动撤销'}',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: plan.risk == AiRiskLevel.critical
+                        ? Theme.of(context).colorScheme.error
+                        : LedgerlyColors.muted,
+                  ),
+            ),
             const SizedBox(height: 8),
             for (var index = 0; index < plan.operations.length; index++) ...[
               if (index > 0) const Divider(height: 20),
@@ -166,6 +177,13 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
                     ),
                   ),
                 ],
+              )
+            else if (plan.status == AiActionPlanStatus.applied && plan.undoable)
+              OutlinedButton.icon(
+                key: Key('ai-action-plan-undo-${plan.id}'),
+                onPressed: _busy ? null : () => _undo(plan),
+                icon: const Icon(Icons.undo_rounded, size: 18),
+                label: const Text('撤销这次执行'),
               )
             else if (widget.onRegenerate != null &&
                 plan.status != AiActionPlanStatus.applied)
@@ -278,6 +296,8 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
       AiDataMutation.create => l10n.aiActionMutationCreate,
       AiDataMutation.update => l10n.aiActionMutationUpdate,
       AiDataMutation.delete => l10n.aiActionMutationDelete,
+      AiDataMutation.archive => '归档',
+      AiDataMutation.merge => '合并',
     };
     final title = '$entityLabel · $mutationLabel · ${operation.summary}';
     return Column(
@@ -349,7 +369,8 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
     if (mutation == AiDataMutation.create) {
       return '$label：${change.after}';
     }
-    if (mutation == AiDataMutation.delete) {
+    if (mutation == AiDataMutation.delete ||
+        mutation == AiDataMutation.archive) {
       return '$label：${change.before}';
     }
     return '$label：${change.before} → ${change.after}';
@@ -430,6 +451,45 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
     }
   }
 
+  Future<void> _undo(AiActionPlan plan) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('撤销这次执行？'),
+        content: Text(plan.summary),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l10nOf(context).cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l10nOf(context).confirm),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(aiActionExecutorProvider).undo(plan.id);
+      if (!mounted) return;
+      invalidateLedgerViews(ref);
+      ref.invalidate(reportSummaryProvider);
+      ref.invalidate(reportTrendProvider);
+      ref.invalidate(reportBudgetProvider);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.toString())),
+        );
+      }
+    } finally {
+      ref.invalidate(aiActionPlanProvider(plan.id));
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _removeOperation(
     AiActionPlan plan,
     AiTransactionOperation operation,
@@ -456,6 +516,10 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
   String _confirmLabel(AiActionPlan plan, AppLocalizations l10n) {
     return switch (plan.type) {
       AiActionType.deleteTransaction ||
+      AiActionType.deleteCategory ||
+      AiActionType.mergeCategory ||
+      AiActionType.archiveAccount ||
+      AiActionType.mergeAccount ||
       AiActionType.deleteBudget ||
       AiActionType.deleteRecurringRule ||
       AiActionType.deleteMerchantRule ||
@@ -471,11 +535,13 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
       AiActionType.createMerchantRule =>
         l10n.aiActionPlanConfirmCreate,
       AiActionType.updateTransaction ||
+      AiActionType.restoreTransaction ||
       AiActionType.updateBudget ||
       AiActionType.updateCategory ||
       AiActionType.updateAccount ||
       AiActionType.updateRecurringRule ||
-      AiActionType.updateMerchantRule =>
+      AiActionType.updateMerchantRule ||
+      AiActionType.relinkAttachment =>
         l10n.aiActionPlanConfirmUpdate,
     };
   }
@@ -483,6 +549,12 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
   IconData _planIcon(AiActionType type) {
     if (type.isDestructive) {
       return Icons.delete_outline;
+    }
+    if (type == AiActionType.restoreTransaction) {
+      return Icons.restore_rounded;
+    }
+    if (type == AiActionType.relinkAttachment) {
+      return Icons.link_rounded;
     }
     if (type == AiActionType.createBudget ||
         type == AiActionType.updateBudget) {
@@ -509,6 +581,13 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
         ? Icons.add_card_outlined
         : Icons.edit_note;
   }
+
+  String _riskLabel(AiRiskLevel risk) => switch (risk) {
+        AiRiskLevel.low => '低',
+        AiRiskLevel.medium => '中',
+        AiRiskLevel.high => '高',
+        AiRiskLevel.critical => '关键',
+      };
 
   String _statusLabel(
     AiActionPlanStatus status,

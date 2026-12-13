@@ -7,6 +7,8 @@ import '../../data/local_budget_repository.dart';
 import '../../data/local_recurring_repository.dart';
 import '../../domain/default_categories.dart';
 import 'package:uuid/uuid.dart';
+import '../agent/agent_memory.dart';
+import '../ai_models.dart';
 import 'action_plan.dart';
 import 'action_plan_store.dart';
 import 'chat_models.dart';
@@ -48,6 +50,8 @@ class ChatToolRegistry {
     this.merchantRuleStore,
     this.attachmentRepository,
     this.budgetWritesEnabled = true,
+    this.memoryStore,
+    this.memoryMode = AiMemoryMode.book,
     DateTime Function()? clock,
   })  : _ledger = ledgerRepository,
         _budgets = budgetRepository,
@@ -62,6 +66,8 @@ class ChatToolRegistry {
   final MerchantRuleStore? merchantRuleStore;
   final LocalAttachmentRepository? attachmentRepository;
   final bool budgetWritesEnabled;
+  final AiMemoryStore? memoryStore;
+  final AiMemoryMode memoryMode;
   final DateTime Function() _clock;
   final Map<String, _CandidateCacheEntry> _candidateCache = {};
 
@@ -81,13 +87,19 @@ class ChatToolRegistry {
     'prepare_refund_create',
     'prepare_transaction_update',
     'prepare_transaction_delete',
+    'prepare_transaction_restore',
+    'prepare_adjustment_transaction_create',
     'prepare_budget_create',
     'prepare_budget_update',
     'prepare_budget_delete',
     'prepare_category_create',
     'prepare_category_update',
+    'prepare_category_delete',
+    'prepare_category_merge',
     'prepare_account_create',
     'prepare_account_update',
+    'prepare_account_archive',
+    'prepare_account_merge',
     'prepare_recurring_rule_create',
     'prepare_recurring_rule_update',
     'prepare_recurring_rule_delete',
@@ -95,6 +107,10 @@ class ChatToolRegistry {
     'prepare_merchant_rule_update',
     'prepare_merchant_rule_delete',
     'prepare_attachment_delete',
+    'prepare_attachment_relink',
+    'memory_search',
+    'memory_propose',
+    'memory_list',
   };
 
   void authorizeCandidate(
@@ -118,6 +134,7 @@ class ChatToolRegistry {
     Map<String, dynamic> arguments, {
     String? conversationId,
     String? turnId,
+    bool activateLowRiskMemory = false,
   }) async {
     if (!supportedTools.contains(tool)) {
       throw ChatToolException('不支持的工具：$tool');
@@ -154,6 +171,14 @@ class ChatToolRegistry {
         return _prepareTransactionUpdate(arguments, conversationId);
       case 'prepare_transaction_delete':
         return _prepareTransactionDelete(arguments, conversationId);
+      case 'prepare_transaction_restore':
+        return _prepareTransactionRestore(arguments, conversationId);
+      case 'prepare_adjustment_transaction_create':
+        return _prepareAdjustmentTransactionCreate(
+          arguments,
+          conversationId,
+          turnId,
+        );
       case 'prepare_budget_create':
         return _prepareBudgetCreate(arguments, conversationId, turnId);
       case 'prepare_budget_update':
@@ -164,10 +189,18 @@ class ChatToolRegistry {
         return _prepareCategoryCreate(arguments, conversationId, turnId);
       case 'prepare_category_update':
         return _prepareCategoryUpdate(arguments, conversationId, turnId);
+      case 'prepare_category_delete':
+        return _prepareCategoryDelete(arguments, conversationId, turnId);
+      case 'prepare_category_merge':
+        return _prepareCategoryMerge(arguments, conversationId, turnId);
       case 'prepare_account_create':
         return _prepareAccountCreate(arguments, conversationId, turnId);
       case 'prepare_account_update':
         return _prepareAccountUpdate(arguments, conversationId, turnId);
+      case 'prepare_account_archive':
+        return _prepareAccountArchive(arguments, conversationId, turnId);
+      case 'prepare_account_merge':
+        return _prepareAccountMerge(arguments, conversationId, turnId);
       case 'prepare_recurring_rule_create':
         return _prepareRecurringRuleCreate(
           arguments,
@@ -206,8 +239,211 @@ class ChatToolRegistry {
         );
       case 'prepare_attachment_delete':
         return _prepareAttachmentDelete(arguments, conversationId, turnId);
+      case 'prepare_attachment_relink':
+        return _prepareAttachmentRelink(arguments, conversationId, turnId);
+      case 'memory_search':
+        return _memorySearch(arguments, conversationId);
+      case 'memory_propose':
+        return _memoryPropose(
+          arguments,
+          conversationId,
+          activateLowRisk: activateLowRiskMemory,
+        );
+      case 'memory_list':
+        return _memoryList(arguments);
     }
     throw ChatToolException('不支持的工具：$tool');
+  }
+
+  Future<ChatToolExecution> _memorySearch(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+  ) async {
+    final store = memoryStore;
+    if (store == null) {
+      throw const ChatToolException('当前对话没有启用记忆存储。');
+    }
+    if (conversationId == null || conversationId.isEmpty) {
+      throw const ChatToolException('记忆查询缺少当前会话。');
+    }
+    if (memoryMode == AiMemoryMode.off) {
+      return _memoryObservation(
+        tool: 'memory_search',
+        result: {
+          'status': 'disabled',
+          'memory': const [],
+        },
+      );
+    }
+    final memories = await store.search(
+      bookId: bookId,
+      conversationId: conversationId,
+      mode: memoryMode,
+      limit: _intArg(arguments['limit']) ?? 20,
+    );
+    return _memoryObservation(
+      tool: 'memory_search',
+      result: {
+        'status': 'ok',
+        'count': memories.length,
+        'memory': [
+          for (final memory in memories.take(20)) memory.toInjectionJson(),
+        ],
+      },
+    );
+  }
+
+  Future<ChatToolExecution> _memoryPropose(
+    Map<String, dynamic> arguments,
+    String? conversationId, {
+    required bool activateLowRisk,
+  }) async {
+    final store = memoryStore;
+    if (store == null) {
+      throw const ChatToolException('当前对话没有启用记忆存储。');
+    }
+    if (conversationId == null || conversationId.isEmpty) {
+      throw const ChatToolException('记忆缺少当前会话。');
+    }
+    if (memoryMode == AiMemoryMode.off) {
+      throw const ChatToolException('记忆已关闭，不能保存长期偏好。');
+    }
+    final kind = AiMemoryKind.tryParse(_stringArg(arguments['kind']));
+    final key = _stringArg(arguments['key']);
+    final displayText = _stringArg(arguments['displayText']) ??
+        _stringArg(arguments['display_text']);
+    final value = _mapArg(arguments['value'], 'value');
+    if (kind == null || key == null || key.trim().isEmpty) {
+      throw const ChatToolException('记忆候选缺少类型或键。');
+    }
+    if (displayText == null || displayText.trim().isEmpty) {
+      throw const ChatToolException('记忆候选缺少展示内容。');
+    }
+    final requestedScope = AiMemoryScope.tryParse(
+      _stringArg(arguments['scope']),
+    );
+    final scope = _resolveMemoryScope(requestedScope);
+    final confidence = _doubleArg(arguments['confidence']) ?? 0.7;
+    try {
+      final directActivation = activateLowRisk && kind.isLowRiskPreference;
+      final memory = directActivation
+          ? await store.remember(
+              scope: scope,
+              kind: kind,
+              key: key,
+              value: value,
+              displayText: displayText,
+              sourceConversationId: conversationId,
+              bookId: scope == AiMemoryScope.user ? null : bookId,
+              confidence: confidence,
+            )
+          : await store.propose(
+              scope: scope,
+              kind: kind,
+              key: key,
+              value: value,
+              displayText: displayText,
+              sourceConversationId: conversationId,
+              bookId: scope == AiMemoryScope.user ? null : bookId,
+              confidence: confidence,
+            );
+      return _memoryObservation(
+        tool: 'memory_propose',
+        result: {
+          'status': directActivation ? 'memory_activated' : 'candidate_created',
+          'requires_confirmation': !directActivation,
+          'memory': {
+            'kind': memory.kind.name,
+            'statement': memory.displayText,
+            'scope': memory.scope.name,
+            'confidence': memory.confidence,
+          },
+        },
+      );
+    } on AiMemoryException catch (error) {
+      throw ChatToolException(error.message);
+    }
+  }
+
+  Future<ChatToolExecution> _memoryList(
+    Map<String, dynamic> arguments,
+  ) async {
+    final store = memoryStore;
+    if (store == null) {
+      throw const ChatToolException('当前对话没有启用记忆存储。');
+    }
+    final status = arguments['status'] == null
+        ? null
+        : AiMemoryStatus.tryParse(_stringArg(arguments['status']));
+    final memories = await store.list(
+      bookId: bookId,
+      status: status,
+      limit: _intArg(arguments['limit']) ?? 100,
+    );
+    return _memoryObservation(
+      tool: 'memory_list',
+      result: {
+        'count': memories.length,
+        'memory': [
+          for (final memory in memories.take(50))
+            {
+              'kind': memory.kind.name,
+              'statement': memory.displayText,
+              'scope': memory.scope.name,
+              'status': memory.status.name,
+              'confidence': memory.confidence,
+            },
+        ],
+      },
+    );
+  }
+
+  AiMemoryScope _resolveMemoryScope(AiMemoryScope? requested) {
+    final scope = requested ??
+        switch (memoryMode) {
+          AiMemoryMode.off => AiMemoryScope.conversation,
+          AiMemoryMode.conversation => AiMemoryScope.conversation,
+          AiMemoryMode.book => AiMemoryScope.book,
+          AiMemoryMode.allBooks => AiMemoryScope.user,
+        };
+    final allowed = switch (memoryMode) {
+      AiMemoryMode.off => const <AiMemoryScope>{},
+      AiMemoryMode.conversation => const {AiMemoryScope.conversation},
+      AiMemoryMode.book => const {
+          AiMemoryScope.conversation,
+          AiMemoryScope.book,
+        },
+      AiMemoryMode.allBooks => AiMemoryScope.values.toSet(),
+    };
+    if (!allowed.contains(scope)) {
+      throw const ChatToolException('记忆范围未开启，不能保存该记忆。');
+    }
+    return scope;
+  }
+
+  ChatToolExecution _memoryObservation({
+    required String tool,
+    required Map<String, Object?> result,
+  }) {
+    return ChatToolExecution(
+      observation: ChatToolObservation(
+        tool: tool,
+        arguments: const {},
+        result: result,
+      ),
+    );
+  }
+
+  int? _intArg(Object? raw) {
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return int.tryParse(raw?.toString() ?? '');
+  }
+
+  double? _doubleArg(Object? raw) {
+    if (raw is double) return raw;
+    if (raw is num) return raw.toDouble();
+    return double.tryParse(raw?.toString() ?? '');
   }
 
   Future<ChatToolExecution> _periodSummary(
@@ -1079,6 +1315,86 @@ class ChatToolRegistry {
     );
   }
 
+  Future<ChatToolExecution> _prepareAdjustmentTransactionCreate(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final rawEntries = arguments['entries'];
+    if (rawEntries is! List || rawEntries.length < 2) {
+      throw const ChatToolException('调整交易至少需要两个分录。');
+    }
+    final occurredAt = _optionalDate(arguments['occurredAt']) ??
+        DateTime(_clock().year, _clock().month, _clock().day);
+    final description = _truncate(
+      _stringArg(arguments['description']) ?? 'AI 调整',
+      120,
+    );
+    final accounts = await _ledger.listAccounts(bookId);
+    final entries = <Map<String, Object?>>[];
+    var total = BigInt.zero;
+    var positiveTotal = BigInt.zero;
+    for (final raw in rawEntries) {
+      final entry = _mapArg(raw, 'entries');
+      final accountName = _stringArg(entry['accountName']);
+      final amountText = _stringArg(entry['amountYuan']);
+      if (accountName == null || amountText == null) {
+        throw const ChatToolException('调整交易分录需要账户和金额。');
+      }
+      final account = _matchUniqueAccount(accounts, accountName);
+      if (account == null) {
+        throw ChatToolException('没有找到账户「$accountName」。');
+      }
+      final amount = _parseRequiredSignedYuanMinor(amountText);
+      if (amount == BigInt.zero) {
+        throw const ChatToolException('调整交易分录金额不能为 0。');
+      }
+      total += amount;
+      if (amount > BigInt.zero) positiveTotal += amount;
+      entries.add({
+        'account_id': account.id,
+        'account_name': _accountLabel(account),
+        'amount_minor': amount.toString(),
+      });
+    }
+    if (total != BigInt.zero) {
+      throw ChatToolException(
+        '调整交易不平衡：分录合计 ${formatChatAmount(total)} 元。',
+      );
+    }
+    final summary = '新建 ${_dateOnly(occurredAt)} 调整交易 '
+        '¥${formatChatAmount(positiveTotal)}：'
+        '${entries.map((entry) => '${entry['account_name']} ${entry['amount_minor']}').join(' / ')}';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.createTransaction,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.transaction,
+          mutation: AiDataMutation.create,
+          summary: summary,
+          after: {
+            'kind': 'adjustment',
+            'occurred_at': _dateOnly(occurredAt),
+            'amount_minor': positiveTotal.toString(),
+            'description': description,
+            'entries': entries,
+          },
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_adjustment_transaction_create',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
   Future<ChatToolExecution> _prepareRefundCreate(
     Map<String, dynamic> arguments,
     String? conversationId,
@@ -1600,6 +1916,102 @@ class ChatToolRegistry {
     );
   }
 
+  Future<ChatToolExecution> _prepareCategoryDelete(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final accounts = await _ledger.listAccounts(bookId);
+    final target = _findCategoryTarget(selector, accounts);
+    final summary = '删除分类「${_categoryLabel(target.name)}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.deleteCategory,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.category,
+          mutation: AiDataMutation.delete,
+          targetId: target.id,
+          summary: summary,
+          before: {
+            'name': target.name,
+            'type': target.type,
+            'parent_account_id': target.parentAccountId,
+          },
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_category_delete',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareCategoryMerge(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final targetName = _stringArg(arguments['targetCategoryName']) ??
+        _stringArg(arguments['toCategoryName']);
+    if (targetName == null) {
+      throw const ChatToolException('分类合并需要目标分类。');
+    }
+    final accounts = await _ledger.listAccounts(bookId);
+    final source = _findCategoryTarget(selector, accounts);
+    final target = _matchUniqueAccount(
+      accounts.where(
+        (account) => account.type == source.type && account.id != source.id,
+      ),
+      targetName,
+      category: true,
+    );
+    if (target == null) {
+      throw ChatToolException('没有找到目标分类「$targetName」。');
+    }
+    final summary = '合并分类「${_categoryLabel(source.name)}」到'
+        '「${_categoryLabel(target.name)}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.mergeCategory,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.category,
+          mutation: AiDataMutation.merge,
+          targetId: source.id,
+          summary: summary,
+          before: {
+            'name': source.name,
+            'type': source.type,
+            'parent_account_id': source.parentAccountId,
+          },
+          after: {
+            'target_account_id': target.id,
+            'target_name': _categoryLabel(target.name),
+          },
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_category_merge',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
   Future<ChatToolExecution> _prepareAccountUpdate(
     Map<String, dynamic> arguments,
     String? conversationId,
@@ -1660,6 +2072,118 @@ class ChatToolRegistry {
     );
     return _dataPlanExecution(
       tool: 'prepare_account_update',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareAccountArchive(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final query =
+        _stringArg(selector['accountName']) ?? _stringArg(selector['name']);
+    if (query == null) {
+      throw const ChatToolException('请指定要归档的账户。');
+    }
+    final accounts = await _ledger.listAccounts(bookId);
+    final target = _matchUniqueAccount(
+      accounts.where(
+        (account) => account.type == 'asset' || account.type == 'liability',
+      ),
+      query,
+    );
+    if (target == null) {
+      throw ChatToolException('没有找到账户「$query」。');
+    }
+    final summary = '归档账户「${_accountLabel(target)}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.archiveAccount,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.account,
+          mutation: AiDataMutation.archive,
+          targetId: target.id,
+          summary: summary,
+          before: {'name': target.name, 'type': target.type},
+          after: const {'archived': true},
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_account_archive',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
+  Future<ChatToolExecution> _prepareAccountMerge(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final targetName = _stringArg(arguments['targetAccountName']) ??
+        _stringArg(arguments['toAccountName']);
+    if (targetName == null) {
+      throw const ChatToolException('账户合并需要目标账户。');
+    }
+    final query =
+        _stringArg(selector['accountName']) ?? _stringArg(selector['name']);
+    if (query == null) {
+      throw const ChatToolException('请指定要合并的账户。');
+    }
+    final accounts = await _ledger.listAccounts(bookId);
+    bool isBalance(Account account) =>
+        account.type == 'asset' || account.type == 'liability';
+    final source = _matchUniqueAccount(accounts.where(isBalance), query);
+    final target = _matchUniqueAccount(
+      accounts
+          .where((account) => isBalance(account) && account.id != source?.id),
+      targetName,
+    );
+    if (source == null) {
+      throw ChatToolException('没有找到账户「$query」。');
+    }
+    if (target == null) {
+      throw ChatToolException('没有找到目标账户「$targetName」。');
+    }
+    if (source.type != target.type) {
+      throw const ChatToolException('只能合并同类型账户。');
+    }
+    final summary = '合并账户「${_accountLabel(source)}」到「${_accountLabel(target)}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.mergeAccount,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.account,
+          mutation: AiDataMutation.merge,
+          targetId: source.id,
+          summary: summary,
+          before: {'name': source.name, 'type': source.type},
+          after: {
+            'target_account_id': target.id,
+            'target_name': _accountLabel(target),
+          },
+        ),
+      ],
+      scopeId: turnId,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_account_merge',
       arguments: arguments,
       plan: plan,
     );
@@ -2165,6 +2689,90 @@ class ChatToolRegistry {
     );
   }
 
+  Future<ChatToolExecution> _prepareAttachmentRelink(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+    String? turnId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final repository = attachmentRepository;
+    if (repository == null) {
+      throw const ChatToolException('附件存储尚未配置。');
+    }
+    final fileName =
+        _stringArg(arguments['fileName']) ?? _stringArg(arguments['name']);
+    if (fileName == null) {
+      throw const ChatToolException('请指定要重新关联的附件文件名。');
+    }
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final targets = await _findEditableTargets(
+      selector,
+      conversationId: conversation,
+      tool: 'prepare_attachment_relink',
+    );
+    if (targets.length != 1) {
+      throw const ChatToolException('请指定唯一的目标交易。');
+    }
+    final attachments = await repository.list(bookId: bookId);
+    final normalized = _normalize(fileName);
+    final exact = [
+      for (final attachment in attachments)
+        if (_normalize(attachment.fileName) == normalized) attachment,
+    ];
+    final matches = exact.isNotEmpty
+        ? exact
+        : [
+            for (final attachment in attachments)
+              if (_normalize(attachment.fileName).contains(normalized))
+                attachment,
+          ];
+    if (matches.isEmpty) {
+      throw ChatToolException('没有找到附件「$fileName」。');
+    }
+    if (matches.length > 1) {
+      throw ChatToolException(
+        '找到多个匹配的附件，请使用完整文件名：'
+        '${matches.map((attachment) => attachment.fileName).join('、')}',
+      );
+    }
+    final attachment = matches.single;
+    final target = targets.single;
+    if (attachment.transactionId == target.id) {
+      throw const ChatToolException('附件已经关联到该交易。');
+    }
+    final summary = '将附件「${attachment.fileName}」关联到 '
+        '${_dateOnly(target.occurredAt.toLocal())} 的'
+        '「${target.description?.trim().isNotEmpty == true ? target.description : target.categoryName ?? '交易'}」';
+    final plan = await store.createDataPlan(
+      conversationId: conversation,
+      bookId: bookId,
+      type: AiActionType.relinkAttachment,
+      summary: summary,
+      operations: [
+        AiDataOperation(
+          entity: AiDataEntity.attachment,
+          mutation: AiDataMutation.update,
+          targetId: attachment.id,
+          summary: summary,
+          before: {
+            'file_name': attachment.fileName,
+            'mime': attachment.mime,
+            'transaction_id': attachment.transactionId,
+          },
+          after: {'transaction_id': target.id},
+        ),
+      ],
+      scopeId: turnId,
+    );
+    _consumeCandidate(selector, conversation);
+    return _dataPlanExecution(
+      tool: 'prepare_attachment_relink',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
   Map<String, Object?> _recurringAfter({
     required String name,
     required String kind,
@@ -2563,6 +3171,77 @@ class ChatToolRegistry {
     );
   }
 
+  Future<ChatToolExecution> _prepareTransactionRestore(
+    Map<String, dynamic> arguments,
+    String? conversationId,
+  ) async {
+    final store = _requirePlanStore();
+    final conversation = _requireConversationId(conversationId);
+    final selector = _mapArg(arguments['selector'], 'selector');
+    final allTime = _boolArg(selector['allTime']);
+    final range = allTime ? null : _range(selector);
+    final accounts = await _ledger.listAccounts(bookId);
+    final amount = selector['amountYuan'] == null
+        ? null
+        : _parseRequiredYuanMinor(selector['amountYuan'].toString());
+    final keyword = _stringArg(selector['keyword'])?.toLowerCase();
+    final category = _stringArg(selector['category']);
+    final account = _stringArg(selector['account']);
+    final kind = _parseKind(selector['kind']);
+    var summaries = await _ledger.listDeletedTransactionSummaries(
+      bookId,
+      start: range?.startUtc,
+      end: range?.endExclusiveUtc,
+      limit: 50,
+    );
+    summaries = [
+      for (final transaction in summaries)
+        if ((kind == null || transaction.kind == kind) &&
+            (amount == null || transaction.amountMinor == amount) &&
+            (keyword == null || _matchesKeyword(transaction, keyword)) &&
+            (category == null ||
+                _matchesCategoryQuery(transaction, category, accounts)) &&
+            (account == null ||
+                _matchesAccountQuery(transaction, account, accounts)))
+          transaction,
+    ];
+    if (summaries.isEmpty) {
+      throw const ChatToolException('没有找到已删除且符合条件的交易。');
+    }
+    final restoredTargets = await _ledger.getEditableTransactions(
+      bookId: bookId,
+      transactionIds: [for (final summary in summaries) summary.id],
+      includeDeleted: true,
+    );
+    if (summaries.length > 1) {
+      return _ambiguousExecution(
+        tool: 'prepare_transaction_restore',
+        arguments: arguments,
+        targets: restoredTargets,
+        conversationId: conversation,
+        message: '找到多笔已删除交易，请补充日期、金额或备注后重试。',
+      );
+    }
+    final target = await _ledger.getEditableTransaction(
+      bookId: bookId,
+      transactionId: summaries.single.id,
+      includeDeleted: true,
+    );
+    if (target == null || target.deletedAt == null) {
+      throw const ChatToolException('交易不存在或尚未删除。');
+    }
+    final plan = await store.createRestorePlan(
+      conversationId: conversation,
+      bookId: bookId,
+      target: target,
+    );
+    return _dataPlanExecution(
+      tool: 'prepare_transaction_restore',
+      arguments: arguments,
+      plan: plan,
+    );
+  }
+
   ChatToolExecution _planExecution({
     required String tool,
     required Map<String, dynamic> arguments,
@@ -2912,15 +3591,10 @@ class ChatToolRegistry {
     if (summaries.length > 50) {
       throw const ChatToolException('匹配超过 50 笔交易，请缩小查询范围。');
     }
-    final result = <EditableTransaction>[];
-    for (final summary in summaries) {
-      final target = await _ledger.getEditableTransaction(
-        bookId: bookId,
-        transactionId: summary.id,
-      );
-      if (target != null) result.add(target);
-    }
-    return result;
+    return _ledger.getEditableTransactions(
+      bookId: bookId,
+      transactionIds: [for (final summary in summaries) summary.id],
+    );
   }
 
   void _consumeCandidate(
@@ -3364,6 +4038,17 @@ class ChatToolRegistry {
     final yuan = BigInt.parse(match.group(1)!);
     final cents = (match.group(2) ?? '').padRight(2, '0').substring(0, 2);
     return yuan * BigInt.from(100) + BigInt.parse(cents);
+  }
+
+  BigInt _parseRequiredSignedYuanMinor(String value) {
+    final text = value.trim();
+    if (text.startsWith('-')) {
+      return -_parseRequiredYuanMinor(text.substring(1));
+    }
+    if (text.startsWith('+')) {
+      return _parseRequiredYuanMinor(text.substring(1));
+    }
+    return _parseRequiredYuanMinor(text);
   }
 
   int _parseLimit(Object? raw) {

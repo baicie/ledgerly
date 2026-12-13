@@ -5,6 +5,7 @@ import '../auth/auth_controller.dart';
 import '../config/api_endpoint_controller.dart';
 import '../presentation/pages/accounts_page.dart';
 import '../presentation/pages/ai_chat_page.dart';
+import '../presentation/pages/ai_memory_page.dart';
 import '../presentation/pages/ai_settings_page.dart';
 import '../presentation/pages/app_lock_page.dart';
 import '../presentation/pages/attachments_page.dart';
@@ -207,6 +208,12 @@ GoRouter createAppRouter(
                   GoRoute(
                     path: 'ai',
                     builder: (context, state) => const AiSettingsPage(),
+                    routes: [
+                      GoRoute(
+                        path: 'memory',
+                        builder: (context, state) => const AiMemoryPage(),
+                      ),
+                    ],
                   ),
                   GoRoute(
                     path: 'lock',

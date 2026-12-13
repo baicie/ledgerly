@@ -295,6 +295,7 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
             l10n: l10n,
             onPause: _pauseAutonomous,
           ),
+        _ChatPolicyStrip(settings: settings),
         Expanded(
           child: controller.loading && controller.visibleMessages.isEmpty
               ? const Center(child: CircularProgressIndicator())
@@ -715,6 +716,49 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
     if (confirmed == true) {
       await controller.clearAllConversations();
     }
+  }
+}
+
+class _ChatPolicyStrip extends StatelessWidget {
+  const _ChatPolicyStrip({required this.settings});
+
+  final AiSettings settings;
+
+  @override
+  Widget build(BuildContext context) {
+    final mode = settings.isAutonomous ? '完全自主' : '每次确认';
+    final memory = settings.memoryMode.label;
+    return Container(
+      key: const Key('ai-chat-policy-strip'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      decoration: const BoxDecoration(
+        color: LedgerlyColors.canvas,
+        border: Border(bottom: BorderSide(color: LedgerlyColors.divider)),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 2,
+        children: [
+          Text(
+            '思考：${settings.reasoningLevel.label}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          Text(
+            '写入：$mode',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          Text(
+            '记忆：$memory',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          Text(
+            '工具预算：${settings.effectiveMaxToolRounds} 轮',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
   }
 }
 

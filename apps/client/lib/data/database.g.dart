@@ -313,9 +313,15 @@ class $AccountsTable extends Accounts with TableInfo<$AccountsTable, Account> {
   late final GeneratedColumn<String> parentAccountId = GeneratedColumn<String>(
       'parent_account_id', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _archivedAtMeta =
+      const VerificationMeta('archivedAt');
+  @override
+  late final GeneratedColumn<DateTime> archivedAt = GeneratedColumn<DateTime>(
+      'archived_at', aliasedName, true,
+      type: DriftSqlType.dateTime, requiredDuringInsert: false);
   @override
   List<GeneratedColumn> get $columns =>
-      [id, bookId, name, type, currencyCode, parentAccountId];
+      [id, bookId, name, type, currencyCode, parentAccountId, archivedAt];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -363,6 +369,12 @@ class $AccountsTable extends Accounts with TableInfo<$AccountsTable, Account> {
           parentAccountId.isAcceptableOrUnknown(
               data['parent_account_id']!, _parentAccountIdMeta));
     }
+    if (data.containsKey('archived_at')) {
+      context.handle(
+          _archivedAtMeta,
+          archivedAt.isAcceptableOrUnknown(
+              data['archived_at']!, _archivedAtMeta));
+    }
     return context;
   }
 
@@ -384,6 +396,8 @@ class $AccountsTable extends Accounts with TableInfo<$AccountsTable, Account> {
           .read(DriftSqlType.string, data['${effectivePrefix}currency_code'])!,
       parentAccountId: attachedDatabase.typeMapping.read(
           DriftSqlType.string, data['${effectivePrefix}parent_account_id']),
+      archivedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.dateTime, data['${effectivePrefix}archived_at']),
     );
   }
 
@@ -400,13 +414,15 @@ class Account extends DataClass implements Insertable<Account> {
   final String type;
   final String currencyCode;
   final String? parentAccountId;
+  final DateTime? archivedAt;
   const Account(
       {required this.id,
       required this.bookId,
       required this.name,
       required this.type,
       required this.currencyCode,
-      this.parentAccountId});
+      this.parentAccountId,
+      this.archivedAt});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -417,6 +433,9 @@ class Account extends DataClass implements Insertable<Account> {
     map['currency_code'] = Variable<String>(currencyCode);
     if (!nullToAbsent || parentAccountId != null) {
       map['parent_account_id'] = Variable<String>(parentAccountId);
+    }
+    if (!nullToAbsent || archivedAt != null) {
+      map['archived_at'] = Variable<DateTime>(archivedAt);
     }
     return map;
   }
@@ -431,6 +450,9 @@ class Account extends DataClass implements Insertable<Account> {
       parentAccountId: parentAccountId == null && nullToAbsent
           ? const Value.absent()
           : Value(parentAccountId),
+      archivedAt: archivedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(archivedAt),
     );
   }
 
@@ -444,6 +466,7 @@ class Account extends DataClass implements Insertable<Account> {
       type: serializer.fromJson<String>(json['type']),
       currencyCode: serializer.fromJson<String>(json['currencyCode']),
       parentAccountId: serializer.fromJson<String?>(json['parentAccountId']),
+      archivedAt: serializer.fromJson<DateTime?>(json['archivedAt']),
     );
   }
   @override
@@ -456,6 +479,7 @@ class Account extends DataClass implements Insertable<Account> {
       'type': serializer.toJson<String>(type),
       'currencyCode': serializer.toJson<String>(currencyCode),
       'parentAccountId': serializer.toJson<String?>(parentAccountId),
+      'archivedAt': serializer.toJson<DateTime?>(archivedAt),
     };
   }
 
@@ -465,7 +489,8 @@ class Account extends DataClass implements Insertable<Account> {
           String? name,
           String? type,
           String? currencyCode,
-          Value<String?> parentAccountId = const Value.absent()}) =>
+          Value<String?> parentAccountId = const Value.absent(),
+          Value<DateTime?> archivedAt = const Value.absent()}) =>
       Account(
         id: id ?? this.id,
         bookId: bookId ?? this.bookId,
@@ -475,6 +500,7 @@ class Account extends DataClass implements Insertable<Account> {
         parentAccountId: parentAccountId.present
             ? parentAccountId.value
             : this.parentAccountId,
+        archivedAt: archivedAt.present ? archivedAt.value : this.archivedAt,
       );
   Account copyWithCompanion(AccountsCompanion data) {
     return Account(
@@ -488,6 +514,8 @@ class Account extends DataClass implements Insertable<Account> {
       parentAccountId: data.parentAccountId.present
           ? data.parentAccountId.value
           : this.parentAccountId,
+      archivedAt:
+          data.archivedAt.present ? data.archivedAt.value : this.archivedAt,
     );
   }
 
@@ -499,14 +527,15 @@ class Account extends DataClass implements Insertable<Account> {
           ..write('name: $name, ')
           ..write('type: $type, ')
           ..write('currencyCode: $currencyCode, ')
-          ..write('parentAccountId: $parentAccountId')
+          ..write('parentAccountId: $parentAccountId, ')
+          ..write('archivedAt: $archivedAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, bookId, name, type, currencyCode, parentAccountId);
+  int get hashCode => Object.hash(
+      id, bookId, name, type, currencyCode, parentAccountId, archivedAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -516,7 +545,8 @@ class Account extends DataClass implements Insertable<Account> {
           other.name == this.name &&
           other.type == this.type &&
           other.currencyCode == this.currencyCode &&
-          other.parentAccountId == this.parentAccountId);
+          other.parentAccountId == this.parentAccountId &&
+          other.archivedAt == this.archivedAt);
 }
 
 class AccountsCompanion extends UpdateCompanion<Account> {
@@ -526,6 +556,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
   final Value<String> type;
   final Value<String> currencyCode;
   final Value<String?> parentAccountId;
+  final Value<DateTime?> archivedAt;
   final Value<int> rowid;
   const AccountsCompanion({
     this.id = const Value.absent(),
@@ -534,6 +565,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
     this.type = const Value.absent(),
     this.currencyCode = const Value.absent(),
     this.parentAccountId = const Value.absent(),
+    this.archivedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   AccountsCompanion.insert({
@@ -543,6 +575,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
     required String type,
     required String currencyCode,
     this.parentAccountId = const Value.absent(),
+    this.archivedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   })  : id = Value(id),
         bookId = Value(bookId),
@@ -556,6 +589,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
     Expression<String>? type,
     Expression<String>? currencyCode,
     Expression<String>? parentAccountId,
+    Expression<DateTime>? archivedAt,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -565,6 +599,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
       if (type != null) 'type': type,
       if (currencyCode != null) 'currency_code': currencyCode,
       if (parentAccountId != null) 'parent_account_id': parentAccountId,
+      if (archivedAt != null) 'archived_at': archivedAt,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -576,6 +611,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
       Value<String>? type,
       Value<String>? currencyCode,
       Value<String?>? parentAccountId,
+      Value<DateTime?>? archivedAt,
       Value<int>? rowid}) {
     return AccountsCompanion(
       id: id ?? this.id,
@@ -584,6 +620,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
       type: type ?? this.type,
       currencyCode: currencyCode ?? this.currencyCode,
       parentAccountId: parentAccountId ?? this.parentAccountId,
+      archivedAt: archivedAt ?? this.archivedAt,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -609,6 +646,9 @@ class AccountsCompanion extends UpdateCompanion<Account> {
     if (parentAccountId.present) {
       map['parent_account_id'] = Variable<String>(parentAccountId.value);
     }
+    if (archivedAt.present) {
+      map['archived_at'] = Variable<DateTime>(archivedAt.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -624,6 +664,7 @@ class AccountsCompanion extends UpdateCompanion<Account> {
           ..write('type: $type, ')
           ..write('currencyCode: $currencyCode, ')
           ..write('parentAccountId: $parentAccountId, ')
+          ..write('archivedAt: $archivedAt, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -2869,7 +2910,11 @@ class $$BooksTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$BooksTable, Book>(table),
+                    BaseReferences<_$AppDatabase, $BooksTable, Book>(
+                        db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -2894,6 +2939,7 @@ typedef $$AccountsTableCreateCompanionBuilder = AccountsCompanion Function({
   required String type,
   required String currencyCode,
   Value<String?> parentAccountId,
+  Value<DateTime?> archivedAt,
   Value<int> rowid,
 });
 typedef $$AccountsTableUpdateCompanionBuilder = AccountsCompanion Function({
@@ -2903,6 +2949,7 @@ typedef $$AccountsTableUpdateCompanionBuilder = AccountsCompanion Function({
   Value<String> type,
   Value<String> currencyCode,
   Value<String?> parentAccountId,
+  Value<DateTime?> archivedAt,
   Value<int> rowid,
 });
 
@@ -2933,6 +2980,9 @@ class $$AccountsTableFilterComposer
   ColumnFilters<String> get parentAccountId => $composableBuilder(
       column: $table.parentAccountId,
       builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<DateTime> get archivedAt => $composableBuilder(
+      column: $table.archivedAt, builder: (column) => ColumnFilters(column));
 }
 
 class $$AccountsTableOrderingComposer
@@ -2963,6 +3013,9 @@ class $$AccountsTableOrderingComposer
   ColumnOrderings<String> get parentAccountId => $composableBuilder(
       column: $table.parentAccountId,
       builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<DateTime> get archivedAt => $composableBuilder(
+      column: $table.archivedAt, builder: (column) => ColumnOrderings(column));
 }
 
 class $$AccountsTableAnnotationComposer
@@ -2991,6 +3044,9 @@ class $$AccountsTableAnnotationComposer
 
   GeneratedColumn<String> get parentAccountId => $composableBuilder(
       column: $table.parentAccountId, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get archivedAt => $composableBuilder(
+      column: $table.archivedAt, builder: (column) => column);
 }
 
 class $$AccountsTableTableManager extends RootTableManager<
@@ -3022,6 +3078,7 @@ class $$AccountsTableTableManager extends RootTableManager<
             Value<String> type = const Value.absent(),
             Value<String> currencyCode = const Value.absent(),
             Value<String?> parentAccountId = const Value.absent(),
+            Value<DateTime?> archivedAt = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               AccountsCompanion(
@@ -3031,6 +3088,7 @@ class $$AccountsTableTableManager extends RootTableManager<
             type: type,
             currencyCode: currencyCode,
             parentAccountId: parentAccountId,
+            archivedAt: archivedAt,
             rowid: rowid,
           ),
           createCompanionCallback: ({
@@ -3040,6 +3098,7 @@ class $$AccountsTableTableManager extends RootTableManager<
             required String type,
             required String currencyCode,
             Value<String?> parentAccountId = const Value.absent(),
+            Value<DateTime?> archivedAt = const Value.absent(),
             Value<int> rowid = const Value.absent(),
           }) =>
               AccountsCompanion.insert(
@@ -3049,10 +3108,15 @@ class $$AccountsTableTableManager extends RootTableManager<
             type: type,
             currencyCode: currencyCode,
             parentAccountId: parentAccountId,
+            archivedAt: archivedAt,
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$AccountsTable, Account>(table),
+                    BaseReferences<_$AppDatabase, $AccountsTable, Account>(
+                        db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -3284,7 +3348,11 @@ class $$TransactionsTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$TransactionsTable, Transaction>(table),
+                    BaseReferences<_$AppDatabase, $TransactionsTable,
+                        Transaction>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -3476,7 +3544,12 @@ class $$TransactionEntriesTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$TransactionEntriesTable, TransactionEntry>(
+                        table),
+                    BaseReferences<_$AppDatabase, $TransactionEntriesTable,
+                        TransactionEntry>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -3710,7 +3783,11 @@ class $$PendingMutationsTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$PendingMutationsTable, PendingMutation>(table),
+                    BaseReferences<_$AppDatabase, $PendingMutationsTable,
+                        PendingMutation>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -3894,7 +3971,11 @@ class $$SyncStatesTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$SyncStatesTable, SyncState>(table),
+                    BaseReferences<_$AppDatabase, $SyncStatesTable, SyncState>(
+                        db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -4097,7 +4178,11 @@ class $$SyncConflictsTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$SyncConflictsTable, SyncConflict>(table),
+                    BaseReferences<_$AppDatabase, $SyncConflictsTable,
+                        SyncConflict>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));

@@ -1,38 +1,50 @@
 import '../../data/ledger_repository.dart';
 import 'chat_models.dart';
+import 'turn_intent.dart' show AiActionPlanPolicyView, AiRiskLevel;
 
 enum AiActionType {
   updateTransaction,
   deleteTransaction,
   batchUpdateTransaction,
+  restoreTransaction,
   createTransaction,
   createBudget,
   updateBudget,
   deleteBudget,
   createCategory,
   updateCategory,
+  deleteCategory,
+  mergeCategory,
   createAccount,
   updateAccount,
+  archiveAccount,
+  mergeAccount,
   createRecurringRule,
   updateRecurringRule,
   deleteRecurringRule,
   createMerchantRule,
   updateMerchantRule,
   deleteMerchantRule,
-  deleteAttachment;
+  deleteAttachment,
+  relinkAttachment;
 
   String get wireName => switch (this) {
         updateTransaction => 'update_transaction',
         deleteTransaction => 'delete_transaction',
         batchUpdateTransaction => 'batch_update_transaction',
+        restoreTransaction => 'restore_transaction',
         createTransaction => 'create_transaction',
         createBudget => 'create_budget',
         updateBudget => 'update_budget',
         deleteBudget => 'delete_budget',
         createCategory => 'create_category',
         updateCategory => 'update_category',
+        deleteCategory => 'delete_category',
+        mergeCategory => 'merge_category',
         createAccount => 'create_account',
         updateAccount => 'update_account',
+        archiveAccount => 'archive_account',
+        mergeAccount => 'merge_account',
         createRecurringRule => 'create_recurring_rule',
         updateRecurringRule => 'update_recurring_rule',
         deleteRecurringRule => 'delete_recurring_rule',
@@ -40,6 +52,7 @@ enum AiActionType {
         updateMerchantRule => 'update_merchant_rule',
         deleteMerchantRule => 'delete_merchant_rule',
         deleteAttachment => 'delete_attachment',
+        relinkAttachment => 'relink_attachment',
       };
 
   static AiActionType fromStorage(String? value) {
@@ -52,14 +65,19 @@ enum AiActionType {
       'batch_update_transaction' ||
       'batchUpdateTransaction' =>
         batchUpdateTransaction,
+      'restore_transaction' || 'restoreTransaction' => restoreTransaction,
       'create_transaction' || 'createTransaction' => createTransaction,
       'create_budget' || 'createBudget' => createBudget,
       'update_budget' || 'updateBudget' => updateBudget,
       'delete_budget' || 'deleteBudget' => deleteBudget,
       'create_category' || 'createCategory' => createCategory,
       'update_category' || 'updateCategory' => updateCategory,
+      'delete_category' || 'deleteCategory' => deleteCategory,
+      'merge_category' || 'mergeCategory' => mergeCategory,
       'create_account' || 'createAccount' => createAccount,
       'update_account' || 'updateAccount' => updateAccount,
+      'archive_account' || 'archiveAccount' => archiveAccount,
+      'merge_account' || 'mergeAccount' => mergeAccount,
       'create_recurring_rule' || 'createRecurringRule' => createRecurringRule,
       'update_recurring_rule' || 'updateRecurringRule' => updateRecurringRule,
       'delete_recurring_rule' || 'deleteRecurringRule' => deleteRecurringRule,
@@ -67,6 +85,7 @@ enum AiActionType {
       'update_merchant_rule' || 'updateMerchantRule' => updateMerchantRule,
       'delete_merchant_rule' || 'deleteMerchantRule' => deleteMerchantRule,
       'delete_attachment' || 'deleteAttachment' => deleteAttachment,
+      'relink_attachment' || 'relinkAttachment' => relinkAttachment,
       'update_transaction' || 'updateTransaction' => updateTransaction,
       _ => null,
     };
@@ -75,9 +94,17 @@ enum AiActionType {
   bool get isBudget =>
       this == createBudget || this == updateBudget || this == deleteBudget;
 
-  bool get isCategory => this == createCategory || this == updateCategory;
+  bool get isCategory =>
+      this == createCategory ||
+      this == updateCategory ||
+      this == deleteCategory ||
+      this == mergeCategory;
 
-  bool get isAccount => this == createAccount || this == updateAccount;
+  bool get isAccount =>
+      this == createAccount ||
+      this == updateAccount ||
+      this == archiveAccount ||
+      this == mergeAccount;
 
   bool get isRecurringRule =>
       this == createRecurringRule ||
@@ -91,6 +118,10 @@ enum AiActionType {
 
   bool get isDestructive =>
       this == deleteTransaction ||
+      this == deleteCategory ||
+      this == mergeCategory ||
+      this == archiveAccount ||
+      this == mergeAccount ||
       this == deleteBudget ||
       this == deleteRecurringRule ||
       this == deleteMerchantRule ||
@@ -144,7 +175,9 @@ enum AiDataEntity {
 enum AiDataMutation {
   create,
   update,
-  delete;
+  delete,
+  archive,
+  merge;
 
   static AiDataMutation? tryParse(String? value) {
     for (final mutation in values) {
@@ -543,13 +576,19 @@ class AiDataOperation {
           after.isNotEmpty,
       AiDataMutation.delete =>
         targetId?.trim().isNotEmpty == true && before.isNotEmpty,
+      AiDataMutation.archive =>
+        targetId?.trim().isNotEmpty == true && before.isNotEmpty,
+      AiDataMutation.merge => targetId?.trim().isNotEmpty == true &&
+          before.isNotEmpty &&
+          after['target_account_id']?.toString().trim().isNotEmpty == true,
     };
   }
 
   List<AiDataChange> get changes {
     final keys = mutation == AiDataMutation.create
         ? after.keys
-        : mutation == AiDataMutation.delete
+        : mutation == AiDataMutation.delete ||
+                mutation == AiDataMutation.archive
             ? before.keys
             : {
                 ...before.keys,
@@ -568,7 +607,10 @@ class AiDataOperation {
             ),
             after: _displayDataValue(
               key,
-              mutation == AiDataMutation.delete ? null : after[key],
+              mutation == AiDataMutation.delete ||
+                      mutation == AiDataMutation.archive
+                  ? null
+                  : after[key],
             ),
           ),
     ];
@@ -608,7 +650,7 @@ class AiDataOperation {
   }
 }
 
-class AiActionPlan {
+class AiActionPlan implements AiActionPlanPolicyView {
   const AiActionPlan({
     required this.id,
     required this.bookId,
@@ -646,6 +688,51 @@ class AiActionPlan {
   final DateTime? appliedAt;
 
   int get targetCount => operations.length + dataOperations.length;
+
+  AiRiskLevel get risk {
+    if (type.isDestructive) return AiRiskLevel.critical;
+    if (type == AiActionType.batchUpdateTransaction || targetCount > 1) {
+      return AiRiskLevel.high;
+    }
+    if (type.isBudget ||
+        type.isCategory ||
+        type.isAccount ||
+        type.isRecurringRule ||
+        type.isMerchantRule) {
+      return AiRiskLevel.high;
+    }
+    return AiRiskLevel.medium;
+  }
+
+  bool get undoable => switch (type) {
+        AiActionType.createCategory ||
+        AiActionType.createAccount ||
+        AiActionType.deleteCategory ||
+        AiActionType.mergeCategory ||
+        AiActionType.mergeAccount ||
+        AiActionType.deleteAttachment =>
+          false,
+        _ => true,
+      };
+
+  @override
+  int get amountMinor {
+    var total = BigInt.zero;
+    for (final operation in operations) {
+      if (operation.patch.amountMinor.isPresent) {
+        total += operation.patch.amountMinor.value!.abs();
+      }
+    }
+    for (final operation in dataOperations) {
+      final raw = operation.after['amount_minor'];
+      final amount = BigInt.tryParse(raw?.toString() ?? '');
+      if (amount != null) total += amount.abs();
+    }
+    if (total > BigInt.from(0x7fffffffffffffff)) {
+      return 0x7fffffffffffffff;
+    }
+    return total.toInt();
+  }
 
   bool get canConfirm =>
       status == AiActionPlanStatus.awaitingConfirmation &&
@@ -691,6 +778,8 @@ class AiActionPlan {
       'action_type': type.wireName,
       'summary': _truncateText(summary, 160),
       'target_count': targetCount,
+      'risk': risk.name,
+      'undoable': undoable,
       'expires_at': expiresAt.toUtc().toIso8601String(),
       'changes': [
         for (final operation in operations)
@@ -727,6 +816,8 @@ class AiActionPlan {
       if (scopeId != null) 'scope_id': scopeId,
       'status': status.name,
       'revision': revision,
+      'risk': risk.name,
+      'undoable': undoable,
       'created_at': createdAt.toUtc().toIso8601String(),
       'expires_at': expiresAt.toUtc().toIso8601String(),
       'error_message': errorMessage,
@@ -859,6 +950,9 @@ bool _isDisplayedDataField(String key) {
     'file_name',
     'mime',
     'created_at',
+    'archived',
+    'target_name',
+    'transaction_id',
   }.contains(key);
 }
 
@@ -887,6 +981,11 @@ String _displayDataValue(String key, Object? value) {
     'active' => switch (text) {
         'true' || '1' => '启用',
         'false' || '0' => '停用',
+        _ => text,
+      },
+    'archived' => switch (text) {
+        'true' || '1' => '已归档',
+        'false' || '0' => '使用中',
         _ => text,
       },
     'type' => switch (text) {
@@ -920,6 +1019,9 @@ bool _isPlanShapeValid(
     AiActionType.createTransaction =>
       operation.entity == AiDataEntity.transaction &&
           operation.mutation == AiDataMutation.create,
+    AiActionType.restoreTransaction =>
+      operation.entity == AiDataEntity.transaction &&
+          operation.mutation == AiDataMutation.update,
     AiActionType.createBudget => operation.entity == AiDataEntity.budget &&
         operation.mutation == AiDataMutation.create,
     AiActionType.updateBudget => operation.entity == AiDataEntity.budget &&
@@ -930,10 +1032,18 @@ bool _isPlanShapeValid(
         operation.mutation == AiDataMutation.create,
     AiActionType.updateCategory => operation.entity == AiDataEntity.category &&
         operation.mutation == AiDataMutation.update,
+    AiActionType.deleteCategory => operation.entity == AiDataEntity.category &&
+        operation.mutation == AiDataMutation.delete,
+    AiActionType.mergeCategory => operation.entity == AiDataEntity.category &&
+        operation.mutation == AiDataMutation.merge,
     AiActionType.createAccount => operation.entity == AiDataEntity.account &&
         operation.mutation == AiDataMutation.create,
     AiActionType.updateAccount => operation.entity == AiDataEntity.account &&
         operation.mutation == AiDataMutation.update,
+    AiActionType.archiveAccount => operation.entity == AiDataEntity.account &&
+        operation.mutation == AiDataMutation.archive,
+    AiActionType.mergeAccount => operation.entity == AiDataEntity.account &&
+        operation.mutation == AiDataMutation.merge,
     AiActionType.createRecurringRule =>
       operation.entity == AiDataEntity.recurringRule &&
           operation.mutation == AiDataMutation.create,
@@ -955,6 +1065,9 @@ bool _isPlanShapeValid(
     AiActionType.deleteAttachment =>
       operation.entity == AiDataEntity.attachment &&
           operation.mutation == AiDataMutation.delete,
+    AiActionType.relinkAttachment =>
+      operation.entity == AiDataEntity.attachment &&
+          operation.mutation == AiDataMutation.update,
     _ => false,
   };
 }

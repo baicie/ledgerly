@@ -5,6 +5,10 @@ enum TurnIntentKind {
   write,
   destructive,
   continuation,
+  memorySave,
+  memoryForget,
+  clarify,
+  hypothetical,
 }
 
 /// Minimal chat roles needed to resolve continuations without depending on the
@@ -22,14 +26,33 @@ class TurnIntentHistoryEntry {
     required this.content,
     this.hasAmbiguousCandidates = false,
     this.hasActionPlanId = false,
+    this.toolNames = const [],
   });
 
   final TurnIntentRole role;
   final String content;
   final bool hasAmbiguousCandidates;
   final bool hasActionPlanId;
+  final List<String> toolNames;
 
   bool get isUser => role == TurnIntentRole.user;
+}
+
+/// Context inherited by candidate selection, affirmative replies and other
+/// continuations. It preserves the original write intent so autonomous mode
+/// cannot be bypassed by a short "确认" message.
+class AiContinuationContext {
+  const AiContinuationContext({
+    required this.previousIntent,
+    required this.previousTool,
+    required this.previousQuestion,
+    required this.candidateReference,
+  });
+
+  final TurnIntentKind previousIntent;
+  final String previousTool;
+  final String previousQuestion;
+  final String? candidateReference;
 }
 
 /// Explicit, immutable intent for a chat turn.
@@ -38,6 +61,10 @@ class TurnIntent {
     required this.kind,
     required this.effectiveText,
     this.candidateReference,
+    this.previousIntent,
+    this.previousTool,
+    this.previousQuestion,
+    this.hypothetical = false,
     bool? hasWriteIntent,
     bool? hasDestructiveIntent,
   })  : hasWriteIntent = hasWriteIntent ??
@@ -55,12 +82,31 @@ class TurnIntent {
   final String effectiveText;
 
   final String? candidateReference;
+  final TurnIntentKind? previousIntent;
+  final String? previousTool;
+  final String? previousQuestion;
+  final bool hypothetical;
   final bool hasWriteIntent;
   final bool hasDestructiveIntent;
 
   bool get isContinuation => kind == TurnIntentKind.continuation;
   bool get isDestructive =>
       kind == TurnIntentKind.destructive || hasDestructiveIntent;
+
+  bool get isMemoryWrite =>
+      kind == TurnIntentKind.memorySave || kind == TurnIntentKind.memoryForget;
+
+  bool get isClarify => kind == TurnIntentKind.clarify;
+
+  AiContinuationContext? get continuationContext {
+    if (kind != TurnIntentKind.continuation) return null;
+    return AiContinuationContext(
+      previousIntent: previousIntent ?? TurnIntentKind.read,
+      previousTool: previousTool ?? '',
+      previousQuestion: previousQuestion ?? effectiveText,
+      candidateReference: candidateReference,
+    );
+  }
 }
 
 /// A plan-shaped view used by [ActionPolicy].
@@ -72,6 +118,37 @@ abstract interface class AiActionPlanLike {
   String get typeName;
   int get targetCount;
   bool get isDestructive;
+}
+
+/// Optional plan details used by policy checks without forcing every legacy
+/// test double to implement the richer plan surface.
+abstract interface class AiActionPlanPolicyView {
+  int get amountMinor;
+}
+
+enum AiRiskLevel {
+  low,
+  medium,
+  high,
+  critical;
+}
+
+class AiPolicyDecision {
+  const AiPolicyDecision({
+    required this.allowed,
+    required this.requiresConfirmation,
+    required this.requiresBiometric,
+    required this.reason,
+    required this.risk,
+    required this.autoExecute,
+  });
+
+  final bool allowed;
+  final bool requiresConfirmation;
+  final bool requiresBiometric;
+  final String reason;
+  final AiRiskLevel risk;
+  final bool autoExecute;
 }
 
 /// Classifies a user turn into explicit read, preview, write, destructive or
@@ -349,10 +426,21 @@ class TurnIntentClassifier {
         );
       }
       final inherited = _classifyDirect(origin.content);
+      String? previousTool;
+      for (final entry in history.reversed) {
+        if (entry.toolNames.isNotEmpty) {
+          previousTool = entry.toolNames.last;
+          break;
+        }
+      }
       return TurnIntent(
         kind: TurnIntentKind.continuation,
         effectiveText: origin.content.trim(),
         candidateReference: candidateReference,
+        previousIntent: inherited.kind,
+        previousTool: previousTool,
+        previousQuestion: origin.content.trim(),
+        hypothetical: inherited.hypothetical,
         hasWriteIntent: inherited.hasWriteIntent,
         hasDestructiveIntent: inherited.hasDestructiveIntent,
       );
@@ -371,8 +459,26 @@ class TurnIntentClassifier {
 
     final lower = text.toLowerCase();
     final compact = _compact(lower);
+    if (_isMemoryForget(lower)) {
+      return TurnIntent(
+        kind: TurnIntentKind.memoryForget,
+        effectiveText: text,
+        hasWriteIntent: true,
+      );
+    }
+    if (_isMemorySave(lower)) {
+      return TurnIntent(
+        kind: TurnIntentKind.memorySave,
+        effectiveText: text,
+        hasWriteIntent: true,
+      );
+    }
     if (_containsAny(lower, _hypotheticalMarkers)) {
-      return TurnIntent(kind: TurnIntentKind.read, effectiveText: text);
+      return TurnIntent(
+        kind: TurnIntentKind.read,
+        effectiveText: text,
+        hypothetical: true,
+      );
     }
 
     final isPreview = _isPreviewRequest(lower, compact);
@@ -443,6 +549,35 @@ class TurnIntentClassifier {
     return RegExp(r'(先|仅|只).{0,8}(看看|查看|预览)').hasMatch(compact);
   }
 
+  bool _isMemorySave(String lower) {
+    return _containsAny(lower, const [
+      '记住',
+      '记下来',
+      '记得以后',
+      '以后都',
+      '以后默认',
+      '帮我记住',
+      'rememberthis',
+      'rememberthat',
+      'fromnowon',
+    ]);
+  }
+
+  bool _isMemoryForget(String lower) {
+    return _containsAny(lower, const [
+      '忘掉',
+      '忘记',
+      '不要再记',
+      '别记',
+      '不要记住',
+      '删除记忆',
+      '清除记忆',
+      'forgetthis',
+      'forgetthat',
+      'forgetmypreference',
+    ]);
+  }
+
   bool _isReadOnlyQuestionOrAnalysis(String lower) {
     if (_containsAny(lower, _questionOrAnalysisMarkers)) return true;
     if (_containsAny(lower, _negationMarkers)) return true;
@@ -496,26 +631,148 @@ class ActionPolicy {
   const ActionPolicy({
     required this.autonomous,
     this.maxAutonomousTargetCount = defaultMaxAutonomousTargetCount,
+    this.policy = const AiPolicyLimits(),
+    this.plansThisTurn = 0,
   });
 
   static const int defaultMaxAutonomousTargetCount = 20;
 
   final bool autonomous;
   final int maxAutonomousTargetCount;
+  final AiPolicyLimits policy;
+  final int plansThisTurn;
 
   bool allowsAutoExecute(TurnIntent intent, AiActionPlanLike plan) {
-    if (!autonomous) return false;
+    return decide(intent, plan).autoExecute;
+  }
+
+  AiPolicyDecision decide(TurnIntent intent, AiActionPlanLike plan) {
+    final risk = _riskForPlan(plan);
+    final destructive = intent.hasDestructiveIntent ||
+        plan.isDestructive ||
+        _isDestructivePlan(plan);
+    final effectiveRisk = destructive ? AiRiskLevel.critical : risk;
+    if (!autonomous) {
+      return AiPolicyDecision(
+        allowed: true,
+        requiresConfirmation: true,
+        requiresBiometric: false,
+        reason: '当前为每次确认模式。',
+        risk: effectiveRisk,
+        autoExecute: false,
+      );
+    }
     if (intent.kind != TurnIntentKind.write &&
         intent.kind != TurnIntentKind.continuation) {
-      return false;
+      return _reject('当前消息不是明确的写入请求。', effectiveRisk);
     }
-    if (!intent.hasWriteIntent) return false;
-    if (intent.hasDestructiveIntent) return false;
-    if (plan.isDestructive || _isDestructivePlan(plan)) return false;
-    if (plan.targetCount <= 0 || plan.targetCount > maxAutonomousTargetCount) {
-      return false;
+    if (!intent.hasWriteIntent) {
+      return _reject('当前消息没有继承明确的写意图。', effectiveRisk);
     }
-    return _matchesPlanEntity(intent.effectiveText, plan);
+    if (destructive) {
+      return _reject('删除或覆盖操作必须由用户确认。', effectiveRisk);
+    }
+    if (plan.targetCount <= 0) {
+      return _reject('计划没有可执行目标。', effectiveRisk);
+    }
+    final targetLimit =
+        policy.maxTargets > 0 ? policy.maxTargets : maxAutonomousTargetCount;
+    if (plan.targetCount > targetLimit) {
+      return _reject(
+        '目标数量超过自主执行上限（$targetLimit）。',
+        effectiveRisk,
+      );
+    }
+    if (plansThisTurn >= policy.maxPlansPerTurn) {
+      return _reject('本轮自主执行计划数已达上限。', effectiveRisk);
+    }
+    if (!_matchesPlanEntity(intent.effectiveText, plan)) {
+      return _reject('修改目标与用户请求不一致。', effectiveRisk);
+    }
+    if (!_isAutonomousTypeAllowed(plan)) {
+      return _reject('该实体类型未开启自主更新。', effectiveRisk);
+    }
+    final amount = plan is AiActionPlanPolicyView
+        ? (plan as AiActionPlanPolicyView).amountMinor
+        : 0;
+    if (amount > 0 && amount > policy.maxAmountMinor) {
+      return _reject('金额超过自主执行上限。', effectiveRisk);
+    }
+    if (amount > 0 && amount > policy.requireBiometricAboveMinor) {
+      return AiPolicyDecision(
+        allowed: true,
+        requiresConfirmation: true,
+        requiresBiometric: true,
+        reason: '金额超过自主执行上限，需要确认或生物识别。',
+        risk: effectiveRisk,
+        autoExecute: false,
+      );
+    }
+    if (effectiveRisk == AiRiskLevel.critical) {
+      return _reject('高风险操作始终需要确认。', effectiveRisk);
+    }
+    return AiPolicyDecision(
+      allowed: true,
+      requiresConfirmation: false,
+      requiresBiometric: false,
+      reason: '符合自主执行策略。',
+      risk: effectiveRisk,
+      autoExecute: true,
+    );
+  }
+
+  AiPolicyDecision _reject(String reason, AiRiskLevel risk) {
+    return AiPolicyDecision(
+      allowed: false,
+      requiresConfirmation: true,
+      requiresBiometric: risk == AiRiskLevel.critical,
+      reason: reason,
+      risk: risk,
+      autoExecute: false,
+    );
+  }
+
+  bool _isAutonomousTypeAllowed(AiActionPlanLike plan) {
+    final entity = _planEntity(plan);
+    final type = '${plan.typeWireName} ${plan.typeName}'.toLowerCase();
+    final isCreate = type.contains('create');
+    return switch (entity) {
+      _ActionPlanEntity.transaction => isCreate
+          ? policy.allowCreateTransaction
+          : policy.allowUpdateTransaction,
+      _ActionPlanEntity.budget => policy.allowUpdateBudget,
+      _ActionPlanEntity.category => policy.allowUpdateCategory,
+      _ActionPlanEntity.account => policy.allowUpdateAccount,
+      _ActionPlanEntity.recurring => policy.allowUpdateBudget,
+      _ActionPlanEntity.merchant => policy.allowUpdateBudget,
+      _ActionPlanEntity.attachment => false,
+      _ActionPlanEntity.unknown => false,
+    };
+  }
+
+  AiRiskLevel _riskForPlan(AiActionPlanLike plan) {
+    final type = '${plan.typeWireName} ${plan.typeName}'.toLowerCase();
+    if (type.contains('delete') ||
+        type.contains('destroy') ||
+        type.contains('clear') ||
+        type.contains('merge') ||
+        type.contains('archive')) {
+      return AiRiskLevel.critical;
+    }
+    if (type.contains('batch') || plan.targetCount > 1) {
+      return AiRiskLevel.high;
+    }
+    if (type.contains('budget') ||
+        type.contains('category') ||
+        type.contains('account') ||
+        type.contains('recurring') ||
+        type.contains('merchant')) {
+      return AiRiskLevel.high;
+    }
+    if (type.contains('transaction') || type.contains('attachment')) {
+      return AiRiskLevel.medium;
+    }
+    return AiRiskLevel.high;
   }
 
   bool _isDestructivePlan(AiActionPlanLike plan) {
@@ -663,4 +920,32 @@ enum _ActionPlanEntity {
   merchant,
   attachment,
   unknown,
+}
+
+/// Immutable copy of the autonomous limits used by [ActionPolicy].
+///
+/// It intentionally has no dependency on settings storage so policy tests and
+/// the agent loop can construct it directly.
+class AiPolicyLimits {
+  const AiPolicyLimits({
+    this.maxTargets = 20,
+    this.maxAmountMinor = 1000000,
+    this.maxPlansPerTurn = 3,
+    this.requireBiometricAboveMinor = 500000,
+    this.allowCreateTransaction = true,
+    this.allowUpdateTransaction = true,
+    this.allowUpdateBudget = true,
+    this.allowUpdateCategory = false,
+    this.allowUpdateAccount = false,
+  });
+
+  final int maxTargets;
+  final int maxAmountMinor;
+  final int maxPlansPerTurn;
+  final int requireBiometricAboveMinor;
+  final bool allowCreateTransaction;
+  final bool allowUpdateTransaction;
+  final bool allowUpdateBudget;
+  final bool allowUpdateCategory;
+  final bool allowUpdateAccount;
 }

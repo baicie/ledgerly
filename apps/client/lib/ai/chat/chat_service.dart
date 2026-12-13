@@ -1,7 +1,12 @@
 import 'dart:convert';
+import 'dart:async';
 
 import '../ai_models.dart';
 import '../chat_client.dart';
+import '../agent/agent_loop.dart';
+import '../agent/agent_memory.dart';
+import '../agent/agent_policy.dart';
+import '../agent/agent_run.dart';
 import 'action_plan.dart';
 import 'chat_context_builder.dart';
 import 'chat_models.dart';
@@ -21,6 +26,9 @@ class ChatService {
     ChatContextBuilder? contextBuilder,
     this.maxToolRounds = defaultChatToolRounds,
     this.autoExecutePlan,
+    this.memoryStore,
+    this.runStore,
+    this.auditStore,
     DateTime Function()? clock,
   })  : _chats = chatRepository,
         _chatClient = chatClient,
@@ -34,6 +42,9 @@ class ChatService {
   final ChatContextBuilder _contextBuilder;
   final int maxToolRounds;
   final AiAutoPlanExecutor? autoExecutePlan;
+  final AiMemoryStore? memoryStore;
+  final AiAgentRunStore? runStore;
+  final AiAuditStore? auditStore;
   final DateTime Function() _clock;
 
   Future<ChatTurnResult> sendMessage({
@@ -84,14 +95,23 @@ class ChatService {
                 message.structured.ambiguousCandidates.isNotEmpty,
             hasActionPlanId: message.structured.actionPlanId != null ||
                 message.structured.actionPlanIds.isNotEmpty,
+            toolNames: message.structured.toolNames,
           ),
       ],
     );
-    final actionPolicy = ActionPolicy(autonomous: settings.isAutonomous);
     final userMessage = await _chats.appendMessage(
       conversationId: conversation.id,
       role: ChatMessageRole.user,
       content: question,
+    );
+    final run = await runStore?.start(
+      conversationId: conversation.id,
+      bookId: bookId,
+      userMessageId: userMessage.id,
+      reasoningLevel: settings.reasoningLevel,
+      executionMode: settings.chatExecutionMode.name,
+      memoryMode: settings.memoryMode.name,
+      intent: intent.kind,
     );
     final resumed = await _resumeExistingPlan(
       conversation: conversation,
@@ -100,7 +120,16 @@ class ChatService {
       question: question,
       settings: settings,
     );
-    if (resumed != null) return resumed;
+    if (resumed != null) {
+      if (run != null) await runStore?.complete(run.id);
+      return resumed;
+    }
+
+    final memories = await _loadMemories(
+      bookId: bookId,
+      conversationId: conversation.id,
+      mode: settings.memoryMode,
+    );
 
     final observations = <ChatToolObservation>[];
     final sources = <ChatSource>[];
@@ -111,21 +140,27 @@ class ChatService {
     final unconfirmedPlanIds = <String>[];
     final ambiguousCandidates = <ChatTransactionRef>[];
     final autoExecuted = <String>[];
-    var toolRounds = 0;
-    var permissionRetries = 0;
+    final loop = AgentLoop(
+      reasoningLevel: settings.reasoningLevel,
+      maxToolRounds: settings.hasExplicitReasoningLevel
+          ? settings.effectiveMaxToolRounds
+          : maxToolRounds,
+      maxAutonomousPlans: settings.policy.safeMaxPlansPerTurn,
+    );
     String? correction;
     var autoPlanReceiptPersisted = false;
 
     try {
       while (true) {
-        final forceFinal = toolRounds >= maxToolRounds;
+        final forceFinal = loop.forceFinal;
         final completion = await _chatClient.complete(
           AiChatRequest(
             settings: settings,
             systemPrompt: buildChatSystemPrompt(
               forceFinal: forceFinal,
               autonomous: settings.isAutonomous,
-              maxToolRounds: maxToolRounds,
+              maxToolRounds: loop.maxToolRounds,
+              reasoningLevel: settings.reasoningLevel,
             ),
             userPrompt: _contextBuilder.buildUserPrompt(
               question: question,
@@ -135,7 +170,14 @@ class ChatService {
               forceFinal: forceFinal,
               autonomous: settings.isAutonomous,
               correction: correction,
+              memories: memories,
+              reasoningLevel: settings.reasoningLevel,
+              remainingToolRounds: loop.remainingToolRounds,
             ),
+            reasoningLevel: settings.reasoningLevel,
+            timeout: settings.hasExplicitReasoningLevel
+                ? settings.effectiveReasoningTimeout
+                : null,
           ),
         );
         final response = parseChatProtocol(completion.text);
@@ -146,15 +188,14 @@ class ChatService {
             throw const ChatException('模型没有返回可展示的回答。');
           }
           if (!forceFinal &&
-              permissionRetries < 2 &&
               _shouldCorrectPermissionRequest(
                 answer,
-                toolRounds: toolRounds,
+                toolRounds: loop.toolRounds,
                 observations: observations,
                 hasDraft: draft != null,
                 hasPlan: actionPlan != null,
-              )) {
-            permissionRetries += 1;
+              ) &&
+              loop.tryPermissionRetry()) {
             correction = '用户已经明确要求继续。不要请求许可，也不要重复澄清。'
                 '读取和生成预览都无需确认；请立即调用最合适的工具。'
                 '若用户说“全部”，查询流水用 allTime=true、limit=50；'
@@ -182,6 +223,19 @@ class ChatService {
             promptTokens: completion.promptTokens,
             completionTokens: completion.completionTokens,
           );
+          if (run != null) {
+            await runStore?.complete(
+              run.id,
+              toolRounds: loop.toolRounds,
+            );
+          }
+          await _recordAudit(
+            bookId: bookId,
+            conversationId: conversation.id,
+            plan: actionPlan,
+            result: 'agent_final',
+            settings: settings,
+          );
           final updatedConversation =
               await _chats.conversation(conversation.id, bookId: bookId) ??
                   ChatConversation(
@@ -202,19 +256,37 @@ class ChatService {
           throw const ChatException('模型未按要求结束工具调用，请重试。');
         }
         final toolRequest = response as ChatToolRequestResponse;
-        toolRounds += 1;
+        if (!loop.tryConsumeToolRound()) {
+          throw const ChatException('工具轮数已用完，请重新发起请求。');
+        }
         toolNames.add(toolRequest.tool);
         ChatToolExecution? execution;
         AiActionPlan? newlyPreparedPlan;
         try {
           correction = null;
-          execution = await _tools.execute(
-            toolRequest.tool,
-            toolRequest.arguments,
-            conversationId: conversation.id,
-            turnId: userMessage.id,
-          );
+          execution = await _tools
+              .execute(
+                toolRequest.tool,
+                toolRequest.arguments,
+                conversationId: conversation.id,
+                turnId: userMessage.id,
+                activateLowRiskMemory: intent.kind == TurnIntentKind.memorySave,
+              )
+              .timeout(
+                settings.hasExplicitReasoningLevel
+                    ? settings.effectiveReasoningTimeout
+                    : const Duration(seconds: 30),
+                onTimeout: () => throw const ChatToolException(
+                  '本地工具执行超时，请缩小范围或稍后重试。',
+                ),
+              );
           observations.add(execution.observation);
+          if (run != null) {
+            await runStore?.recordObservation(
+              runId: run.id,
+              observation: execution.observation,
+            );
+          }
           sources.addAll(execution.sources);
           draft = execution.draft ?? draft;
           action = execution.action ?? action;
@@ -244,6 +316,12 @@ class ChatService {
               result: failure,
             ),
           );
+          if (run != null) {
+            await runStore?.recordObservation(
+              runId: run.id,
+              observation: observations.last,
+            );
+          }
         }
         final observation = observations.last;
         await _chats.appendMessage(
@@ -257,13 +335,23 @@ class ChatService {
           }),
         );
 
+        final turnPolicy = ActionPolicy(
+          autonomous: settings.isAutonomous,
+          policy: policyLimitsFromSettings(settings.policy),
+          maxAutonomousTargetCount: settings.policy.safeMaxTargets,
+          plansThisTurn: loop.autonomousPlans,
+        );
+        final policyDecision = newlyPreparedPlan == null
+            ? null
+            : turnPolicy.decide(
+                intent,
+                _IntentPlanAdapter(newlyPreparedPlan),
+              );
         if (settings.isAutonomous &&
             newlyPreparedPlan != null &&
             autoExecutePlan != null &&
-            actionPolicy.allowsAutoExecute(
-              intent,
-              _IntentPlanAdapter(newlyPreparedPlan),
-            )) {
+            policyDecision!.autoExecute &&
+            loop.tryAutonomousPlan()) {
           final pendingPlan = newlyPreparedPlan;
           try {
             final applied = await autoExecutePlan!(pendingPlan);
@@ -286,6 +374,12 @@ class ChatService {
               },
             );
             observations.add(autoObservation);
+            if (run != null) {
+              await runStore?.recordObservation(
+                runId: run.id,
+                observation: autoObservation,
+              );
+            }
             toolNames.add(autoObservation.tool);
             await _chats.appendMessage(
               conversationId: conversation.id,
@@ -323,6 +417,12 @@ class ChatService {
               result: {'status': 'failed', 'error': message},
             );
             observations.add(autoObservation);
+            if (run != null) {
+              await runStore?.recordObservation(
+                runId: run.id,
+                observation: autoObservation,
+              );
+            }
             toolNames.add(autoObservation.tool);
             await _chats.appendMessage(
               conversationId: conversation.id,
@@ -355,7 +455,8 @@ class ChatService {
             arguments: {'action_type': newlyPreparedPlan.type.wireName},
             result: {
               'status': 'awaiting_confirmation',
-              'reason': '当前用户消息不是明确的写请求，客户端保留计划卡片等待确认。',
+              'reason': policyDecision?.reason ?? '客户端保留计划卡片等待确认。',
+              'risk': newlyPreparedPlan.risk.name,
             },
           );
           observations.add(skipped);
@@ -373,20 +474,85 @@ class ChatService {
         }
       }
     } on ChatException catch (error) {
+      await _failRun(run, 'chat_exception');
       throw ChatException(error.message, conversationId: conversation.id);
     } on AiChatException catch (error) {
+      await _failRun(run, 'model_exception');
       throw ChatException(error.message, conversationId: conversation.id);
     } on ChatProtocolException catch (error) {
+      await _failRun(run, 'protocol_exception');
       throw ChatException(
         '模型返回格式不正确：${error.message}',
         conversationId: conversation.id,
       );
     } catch (error) {
+      await _failRun(run, 'agent_exception');
       throw ChatException(
         '对话请求失败：$error',
         conversationId: conversation.id,
       );
     }
+  }
+
+  Future<void> _failRun(AiAgentRun? run, String failureCode) async {
+    if (run == null) return;
+    try {
+      await runStore?.fail(run.id, failureCode: failureCode);
+    } catch (_) {}
+  }
+
+  Future<List<AiMemory>> _loadMemories({
+    required String bookId,
+    required String conversationId,
+    required AiMemoryMode mode,
+  }) async {
+    final store = memoryStore;
+    if (store == null || mode == AiMemoryMode.off) return const [];
+    try {
+      return await store.search(
+        bookId: bookId,
+        conversationId: conversationId,
+        mode: mode,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> _recordAudit({
+    required String bookId,
+    required String conversationId,
+    required AiActionPlan? plan,
+    required String result,
+    required AiSettings settings,
+  }) async {
+    final store = auditStore;
+    if (store == null || plan == null) return;
+    try {
+      await store.record(
+        bookId: bookId,
+        conversationId: conversationId,
+        planId: plan.id,
+        actor: 'agent',
+        executionMode: settings.chatExecutionMode.name,
+        risk: plan.risk.name,
+        entity: [
+          for (final operation in plan.operations)
+            {
+              'entity': 'transaction',
+              'transaction_id': operation.transactionId,
+            },
+          for (final operation in plan.dataOperations)
+            {
+              'entity': operation.entity.name,
+              'target_id': operation.targetId,
+              'mutation': operation.mutation.name,
+            },
+        ],
+        result: result,
+        autonomous: settings.isAutonomous,
+      );
+    } catch (_) {}
   }
 
   List<ChatSource> _dedupeSources(List<ChatSource> sources) {
@@ -563,7 +729,7 @@ class ChatService {
   }
 }
 
-class _IntentPlanAdapter implements AiActionPlanLike {
+class _IntentPlanAdapter implements AiActionPlanLike, AiActionPlanPolicyView {
   const _IntentPlanAdapter(this.plan);
 
   final AiActionPlan plan;
@@ -579,4 +745,7 @@ class _IntentPlanAdapter implements AiActionPlanLike {
 
   @override
   bool get isDestructive => plan.type.isDestructive;
+
+  @override
+  int get amountMinor => plan.amountMinor;
 }

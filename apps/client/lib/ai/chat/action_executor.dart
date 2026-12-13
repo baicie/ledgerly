@@ -6,6 +6,7 @@ import '../../data/ledger_repository.dart';
 import '../../data/local_attachment_repository.dart';
 import '../../data/local_budget_repository.dart';
 import '../../data/local_recurring_repository.dart';
+import '../agent/agent_run.dart';
 import 'action_plan.dart';
 import 'action_plan_store.dart';
 
@@ -20,6 +21,7 @@ class AiActionExecutor {
     LocalRecurringRepository? recurringRepository,
     MerchantRuleStore? merchantRuleStore,
     LocalAttachmentRepository? attachmentRepository,
+    this.auditStore,
     this.localBudgetWritesEnabled = true,
     DateTime Function()? clock,
   })  : _ledger = ledgerRepository,
@@ -40,12 +42,13 @@ class AiActionExecutor {
   final LocalRecurringRepository? _recurring;
   final MerchantRuleStore? _merchantRules;
   final LocalAttachmentRepository? _attachments;
+  final AiAuditStore? auditStore;
   final bool localBudgetWritesEnabled;
   final String bookId;
   final DateTime Function() _clock;
   final List<String> _pendingAttachmentByteDeletes = [];
 
-  Future<void> confirm(String planId) async {
+  Future<void> confirm(String planId, {bool autonomous = false}) async {
     final plan = await _plans.get(planId, bookId: bookId);
     if (plan == null) {
       throw const AiActionException('修改计划不存在，或不属于当前账本。');
@@ -96,6 +99,8 @@ class AiActionExecutor {
         switch (plan.type) {
           case AiActionType.deleteTransaction:
             await _executeDelete(plan);
+          case AiActionType.restoreTransaction:
+            await _executeRestoreTransaction(plan);
           case AiActionType.updateTransaction:
           case AiActionType.batchUpdateTransaction:
             await _executeUpdates(plan);
@@ -107,9 +112,13 @@ class AiActionExecutor {
             await _executeBudget(plan);
           case AiActionType.createCategory:
           case AiActionType.updateCategory:
+          case AiActionType.deleteCategory:
+          case AiActionType.mergeCategory:
             await _executeCategory(plan);
           case AiActionType.createAccount:
           case AiActionType.updateAccount:
+          case AiActionType.archiveAccount:
+          case AiActionType.mergeAccount:
             await _executeAccount(plan);
           case AiActionType.createRecurringRule:
           case AiActionType.updateRecurringRule:
@@ -120,6 +129,7 @@ class AiActionExecutor {
           case AiActionType.deleteMerchantRule:
             await _executeMerchantRule(plan);
           case AiActionType.deleteAttachment:
+          case AiActionType.relinkAttachment:
             await _executeAttachment(plan);
         }
         final applied = await _plans.markApplied(
@@ -141,11 +151,22 @@ class AiActionExecutor {
           // cleaned up by the attachment governance jobs.
         }
       }
+      await _recordAudit(
+        plan,
+        result: 'applied',
+        autonomous: autonomous,
+      );
     } on StaleTransactionException catch (error) {
       await _plans.markStale(
         plan.id,
         bookId: bookId,
         executionId: executionId,
+      );
+      await _recordAudit(
+        plan,
+        result: 'stale',
+        autonomous: autonomous,
+        failureCode: 'stale_transaction',
       );
       throw AiActionException(error.message, stale: true);
     } on AiActionException catch (error) {
@@ -163,6 +184,12 @@ class AiActionExecutor {
           executionId: executionId,
         );
       }
+      await _recordAudit(
+        plan,
+        result: error.stale ? 'stale' : 'failed',
+        autonomous: autonomous,
+        failureCode: error.stale ? 'stale' : 'action_exception',
+      );
       rethrow;
     } catch (_) {
       const message = '执行修改失败，请检查计划后重试。';
@@ -172,9 +199,51 @@ class AiActionExecutor {
         message: message,
         executionId: executionId,
       );
+      await _recordAudit(
+        plan,
+        result: 'failed',
+        autonomous: autonomous,
+        failureCode: 'execution_exception',
+      );
       throw const AiActionException(message);
     }
     _pendingAttachmentByteDeletes.clear();
+  }
+
+  Future<void> _recordAudit(
+    AiActionPlan plan, {
+    required String result,
+    required bool autonomous,
+    String? failureCode,
+  }) async {
+    final store = auditStore;
+    if (store == null) return;
+    try {
+      await store.record(
+        bookId: bookId,
+        conversationId: plan.conversationId,
+        planId: plan.id,
+        actor: autonomous ? 'agent_auto' : 'user',
+        executionMode: autonomous ? 'autonomous' : 'confirm',
+        risk: plan.risk.name,
+        entity: [
+          for (final operation in plan.operations)
+            {
+              'entity': 'transaction',
+              'transaction_id': operation.transactionId,
+            },
+          for (final operation in plan.dataOperations)
+            {
+              'entity': operation.entity.name,
+              'target_id': operation.targetId,
+              'mutation': operation.mutation.name,
+            },
+        ],
+        result: result,
+        autonomous: autonomous,
+        failureCode: failureCode,
+      );
+    } catch (_) {}
   }
 
   Future<void> cancel(String planId) async {
@@ -201,6 +270,483 @@ class AiActionExecutor {
 
   Future<int> recoverInterrupted() {
     return _plans.recoverInterruptedExecutions(bookId: bookId);
+  }
+
+  /// Builds and applies an inverse plan. The inverse is a normal stored plan,
+  /// so it has its own CAS, audit trail and idempotent scope.
+  Future<AiActionPlan> undo(String planId) async {
+    final original = await _plans.get(planId, bookId: bookId);
+    if (original == null) {
+      throw const AiActionException('修改计划不存在，或不属于当前账本。');
+    }
+    if (original.status != AiActionPlanStatus.applied) {
+      throw const AiActionException('只有已经执行的计划可以撤销。');
+    }
+    if (!original.undoable) {
+      throw const AiActionException('该操作不支持自动撤销，请手动恢复。');
+    }
+    final existingUndo = await _plans.findAppliedUndo(
+      original.id,
+      bookId: bookId,
+    );
+    if (existingUndo != null) return existingUndo;
+    final inverse = await _buildUndoPlan(original);
+    await confirm(inverse.id);
+    return (await _plans.get(inverse.id, bookId: bookId)) ?? inverse;
+  }
+
+  Future<AiActionPlan> _buildUndoPlan(AiActionPlan original) async {
+    final scopeId = 'undo:${original.id}';
+    final summary = '撤销：${original.summary}';
+    switch (original.type) {
+      case AiActionType.createTransaction:
+        final current = await _ledger.findTransactionBySourceEventFingerprint(
+          bookId,
+          'ai:$bookId:${original.id}',
+          includeDeleted: true,
+        );
+        if (current == null) {
+          throw const AiActionException('新建交易已经不存在，无需撤销。');
+        }
+        if (current.deletedAt == null) {
+          return _plans.createDeletePlan(
+            conversationId: original.conversationId,
+            bookId: bookId,
+            target: current,
+          );
+        }
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.restoreTransaction,
+          summary: '撤销：恢复被删除的交易',
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.transaction,
+              mutation: AiDataMutation.update,
+              targetId: current.id,
+              summary: '恢复交易',
+              before: AiTransactionSnapshot.fromEditable(current).toJson(),
+              after: const {'restored': true},
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.deleteTransaction:
+        final current = await _ledger.getEditableTransaction(
+          bookId: bookId,
+          transactionId: original.operations.single.transactionId,
+          includeDeleted: true,
+        );
+        if (current == null || current.deletedAt == null) {
+          throw const AiActionException('交易不存在或已经恢复。');
+        }
+        return _plans.createRestorePlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          target: current,
+          scopeId: scopeId,
+        );
+      case AiActionType.restoreTransaction:
+        final current = await _ledger.getEditableTransaction(
+          bookId: bookId,
+          transactionId: original.dataOperations.single.targetId!,
+          includeDeleted: true,
+        );
+        if (current == null || current.deletedAt != null) {
+          throw const AiActionException('交易不存在或已经删除。');
+        }
+        return _plans.createDeletePlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          target: current,
+        );
+      case AiActionType.updateTransaction:
+      case AiActionType.batchUpdateTransaction:
+        final operations = <AiTransactionOperation>[];
+        for (final beforeOperation in original.operations) {
+          final current = await _ledger.getEditableTransaction(
+            bookId: bookId,
+            transactionId: beforeOperation.transactionId,
+          );
+          if (current == null || current.deletedAt != null) {
+            throw const AiActionException('交易已经不存在。', stale: true);
+          }
+          final before = beforeOperation.before;
+          operations.add(
+            AiTransactionOperation(
+              transactionId: current.id,
+              baseVersion: current.version,
+              before: AiTransactionSnapshot.fromEditable(current),
+              patch: AiTransactionPatch(
+                occurredAt: PatchValue<DateTime>.present(before.occurredAt),
+                amountMinor: PatchValue<BigInt>.present(before.amountMinor),
+                description: PatchValue<String?>.present(before.description),
+                categoryAccountId: before.categoryAccountId == null
+                    ? const PatchValue<String>.absent()
+                    : PatchValue<String>.present(
+                        before.categoryAccountId!,
+                      ),
+                accountId: before.accountId == null
+                    ? const PatchValue<String>.absent()
+                    : PatchValue<String>.present(before.accountId!),
+                toAccountId: before.toAccountId == null
+                    ? const PatchValue<String>.absent()
+                    : PatchValue<String>.present(before.toAccountId!),
+              ),
+            ),
+          );
+        }
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: operations.length == 1
+              ? AiActionType.updateTransaction
+              : AiActionType.batchUpdateTransaction,
+          summary: summary,
+          operations: operations,
+          scopeId: scopeId,
+        );
+      case AiActionType.createBudget:
+        final target = await _requireBudget(
+          original.dataOperations.single.targetId,
+        );
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.deleteBudget,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.budget,
+              mutation: AiDataMutation.delete,
+              targetId: target.id,
+              summary: summary,
+              before: _budgetSnapshot(target),
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.updateBudget:
+        final target = await _requireBudget(
+          original.dataOperations.single.targetId,
+        );
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.updateBudget,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.budget,
+              mutation: AiDataMutation.update,
+              targetId: target.id,
+              summary: summary,
+              before: _budgetSnapshot(target),
+              after: original.dataOperations.single.before,
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.deleteBudget:
+        final before = original.dataOperations.single.before;
+        final targetId = original.dataOperations.single.targetId!;
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.createBudget,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.budget,
+              mutation: AiDataMutation.create,
+              targetId: targetId,
+              summary: summary,
+              after: before,
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.createRecurringRule:
+        final target =
+            await _findRecurringForUndo(original.dataOperations.single.after);
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.deleteRecurringRule,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.recurringRule,
+              mutation: AiDataMutation.delete,
+              targetId: target.id,
+              summary: summary,
+              before: _recurringSnapshot(target),
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.updateRecurringRule:
+        final target = await _requireRecurringRule(
+          _recurring!,
+          original.dataOperations.single.targetId,
+        );
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.updateRecurringRule,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.recurringRule,
+              mutation: AiDataMutation.update,
+              targetId: target.id,
+              summary: summary,
+              before: _recurringSnapshot(target),
+              after: original.dataOperations.single.before,
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.deleteRecurringRule:
+        final before = original.dataOperations.single.before;
+        final targetId = original.dataOperations.single.targetId!;
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.createRecurringRule,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.recurringRule,
+              mutation: AiDataMutation.create,
+              targetId: targetId,
+              summary: summary,
+              after: before,
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.createMerchantRule:
+        final target = _findMerchantRule(
+          await _merchantRules!.load(),
+          original.dataOperations.single.targetId,
+        );
+        if (target == null) {
+          throw const AiActionException('商户规则不存在。');
+        }
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.deleteMerchantRule,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.merchantRule,
+              mutation: AiDataMutation.delete,
+              targetId: target.id,
+              summary: summary,
+              before: _merchantSnapshot(target),
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.updateMerchantRule:
+        final target = _findMerchantRule(
+          await _merchantRules!.load(),
+          original.dataOperations.single.targetId,
+        );
+        if (target == null) {
+          throw const AiActionException('商户规则不存在。');
+        }
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.updateMerchantRule,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.merchantRule,
+              mutation: AiDataMutation.update,
+              targetId: target.id,
+              summary: summary,
+              before: _merchantSnapshot(target),
+              after: original.dataOperations.single.before,
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.deleteMerchantRule:
+        final before = original.dataOperations.single.before;
+        final targetId = original.dataOperations.single.targetId!;
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.createMerchantRule,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.merchantRule,
+              mutation: AiDataMutation.create,
+              targetId: targetId,
+              summary: summary,
+              after: before,
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.updateCategory:
+      case AiActionType.updateAccount:
+        final operation = original.dataOperations.single;
+        final current = (await _ledger.listAccounts(bookId))
+            .where((account) => account.id == operation.targetId)
+            .firstOrNull;
+        if (current == null) {
+          throw const AiActionException('目标账户或分类不存在。');
+        }
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: original.type,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: operation.entity,
+              mutation: AiDataMutation.update,
+              targetId: current.id,
+              summary: summary,
+              before: {
+                'name': current.name,
+                'type': current.type,
+                'parent_account_id': current.parentAccountId,
+              },
+              after: operation.before,
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.archiveAccount:
+        final operation = original.dataOperations.single;
+        final current = (await _ledger.listAccounts(
+          bookId,
+          includeArchived: true,
+        ))
+            .where((account) => account.id == operation.targetId)
+            .firstOrNull;
+        if (current == null) {
+          throw const AiActionException('账户不存在。');
+        }
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.archiveAccount,
+          summary: '撤销归档：${current.name}',
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.account,
+              mutation: AiDataMutation.archive,
+              targetId: current.id,
+              summary: summary,
+              before: {'name': current.name, 'type': current.type},
+              after: const {'archived': false},
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.relinkAttachment:
+        final operation = original.dataOperations.single;
+        final current = await _attachments?.get(
+          id: operation.targetId!,
+          bookId: bookId,
+        );
+        if (current == null) {
+          throw const AiActionException('附件不存在。');
+        }
+        return _plans.createRawPlan(
+          conversationId: original.conversationId,
+          bookId: bookId,
+          type: AiActionType.relinkAttachment,
+          summary: summary,
+          dataOperations: [
+            AiDataOperation(
+              entity: AiDataEntity.attachment,
+              mutation: AiDataMutation.update,
+              targetId: current.id,
+              summary: summary,
+              before: {
+                'file_name': current.fileName,
+                'mime': current.mime,
+                'transaction_id': current.transactionId,
+              },
+              after: {
+                'transaction_id': operation.before['transaction_id'] ?? '',
+              },
+            ),
+          ],
+          scopeId: scopeId,
+        );
+      case AiActionType.createCategory:
+      case AiActionType.createAccount:
+      case AiActionType.deleteCategory:
+      case AiActionType.mergeCategory:
+      case AiActionType.mergeAccount:
+      case AiActionType.deleteAttachment:
+        throw const AiActionException('该操作不支持自动撤销，请手动恢复。');
+    }
+  }
+
+  Map<String, Object?> _budgetSnapshot(LocalBudgetRecord budget) {
+    return {
+      'name': budget.name,
+      'amount_minor': budget.amountMinor.toString(),
+      'category_account_id': budget.categoryAccountId,
+    };
+  }
+
+  Map<String, Object?> _recurringSnapshot(LocalRecurringRule rule) {
+    return {
+      'name': rule.name,
+      'kind': rule.kind,
+      'amount_minor': rule.amountMinor.toString(),
+      'category_account_id': rule.categoryAccountId,
+      'account_id': rule.accountId,
+      'day_of_month': rule.dayOfMonth,
+      'active': rule.active,
+    };
+  }
+
+  Map<String, Object?> _merchantSnapshot(MerchantRule rule) {
+    return {
+      'category_key': rule.categoryKey,
+      'needles': rule.needles,
+    };
+  }
+
+  Future<LocalRecurringRule> _findRecurringForUndo(
+    Map<String, Object?> after,
+  ) async {
+    final recurring = _recurring;
+    if (recurring == null) {
+      throw const AiActionException('周期记账存储尚未配置。');
+    }
+    final rules = await recurring.list(bookId);
+    final matches = [
+      for (final rule in rules)
+        if (rule.name == after['name']?.toString() &&
+            rule.kind == after['kind']?.toString() &&
+            rule.amountMinor ==
+                BigInt.tryParse(after['amount_minor']?.toString() ?? '') &&
+            rule.categoryAccountId ==
+                after['category_account_id']?.toString() &&
+            rule.accountId == after['account_id']?.toString() &&
+            rule.dayOfMonth ==
+                int.tryParse(after['day_of_month']?.toString() ?? ''))
+          rule,
+    ];
+    if (matches.isEmpty) {
+      throw const AiActionException('周期规则已经不存在。');
+    }
+    return matches.last;
   }
 
   Future<void> _executeTransactionCreate(AiActionPlan plan) async {
@@ -349,6 +895,46 @@ class AiActionExecutor {
           clientEventId: plan.id,
           sourceEventFingerprint: 'ai:${plan.bookId}:${plan.id}',
         );
+      case 'adjustment':
+        final rawEntries = after['entries'];
+        if (rawEntries is! List || rawEntries.length < 2) {
+          throw const AiActionException('调整交易至少需要两个分录。');
+        }
+        final entries = <({String accountId, BigInt amountMinor})>[];
+        var total = BigInt.zero;
+        for (final raw in rawEntries) {
+          if (raw is! Map) {
+            throw const AiActionException('调整交易分录格式无效。');
+          }
+          final entry = Map<String, Object?>.from(raw);
+          final accountId = entry['account_id']?.toString().trim();
+          final account = accountId == null ? null : accountsById[accountId];
+          final amount = BigInt.tryParse(
+            entry['amount_minor']?.toString() ?? '',
+          );
+          if (account == null) {
+            throw const AiActionException(
+              '调整交易账户已变化，请重新生成计划。',
+              stale: true,
+            );
+          }
+          if (amount == null || amount == BigInt.zero) {
+            throw const AiActionException('调整交易分录金额无效。');
+          }
+          total += amount;
+          entries.add((accountId: account.id, amountMinor: amount));
+        }
+        if (total != BigInt.zero) {
+          throw const AiActionException('调整交易借贷不平衡。');
+        }
+        await _app.createAdjustmentFromAi(
+          entries: entries,
+          occurredAt: occurredAt,
+          description: description,
+          source: 'ai_adjustment',
+          clientEventId: plan.id,
+          sourceEventFingerprint: 'ai:${plan.bookId}:${plan.id}',
+        );
       default:
         throw const AiActionException('不支持的新建交易类型。');
     }
@@ -418,6 +1004,9 @@ class AiActionExecutor {
         final existing = await _requireBudget(targetId);
         _validateBudgetSnapshot(existing, before);
         await _app.deleteBudget(existing.id);
+      case AiDataMutation.archive:
+      case AiDataMutation.merge:
+        throw const AiActionException('预算不支持归档或合并。');
     }
   }
 
@@ -465,13 +1054,58 @@ class AiActionExecutor {
           parentCategoryId: parentId,
         );
       case AiDataMutation.delete:
-        throw const AiActionException('暂不支持通过 AI 删除分类。');
+        final existing = _findAccount(accounts, operation.targetId);
+        if (existing == null) {
+          throw const AiActionException(
+            '分类已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        _validateCategorySnapshot(existing, operation.before);
+        try {
+          await _app.deleteCategory(existing.id);
+        } on StateError catch (error) {
+          throw AiActionException(error.message, stale: true);
+        } on CategoryValidationException catch (error) {
+          throw AiActionException(error.message, stale: true);
+        }
+      case AiDataMutation.archive:
+        final existing = _findAccount(accounts, operation.targetId);
+        if (existing == null) {
+          throw const AiActionException(
+            '分类已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        _validateCategorySnapshot(existing, operation.before);
+        await _app.archiveAccount(
+          existing.id,
+          archived: _dataBool(operation.after['archived']) ?? true,
+        );
+      case AiDataMutation.merge:
+        final existing = _findAccount(accounts, operation.targetId);
+        final targetId = _dataStringOrNull(after['target_account_id']);
+        final target = _findAccount(accounts, targetId);
+        if (existing == null || target == null) {
+          throw const AiActionException(
+            '分类或合并目标已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        if (existing.id == target.id || existing.type != target.type) {
+          throw const AiActionException('分类合并目标无效。', stale: true);
+        }
+        _validateCategorySnapshot(existing, operation.before);
+        await _app.mergeCategories(
+          sourceId: existing.id,
+          targetId: target.id,
+        );
     }
   }
 
   Future<void> _executeAccount(AiActionPlan plan) async {
     final operation = _singleDataOperation(plan, AiDataEntity.account);
-    final accounts = await _ledger.listAccounts(bookId);
+    final accounts = await _ledger.listAccounts(bookId, includeArchived: true);
     final after = operation.after;
     switch (operation.mutation) {
       case AiDataMutation.create:
@@ -518,7 +1152,55 @@ class AiActionExecutor {
           );
         }
       case AiDataMutation.delete:
-        throw const AiActionException('暂不支持通过 AI 删除账户。');
+        final existing = _findAccount(accounts, operation.targetId);
+        if (existing == null) {
+          throw const AiActionException(
+            '账户已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        _validateBalanceAccountSnapshot(existing, operation.before);
+        try {
+          await _app.deleteAccount(existing.id);
+        } on StateError catch (error) {
+          throw AiActionException(error.message, stale: true);
+        }
+      case AiDataMutation.archive:
+        final existing = _findAccount(accounts, operation.targetId);
+        if (existing == null) {
+          throw const AiActionException(
+            '账户已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        _validateBalanceAccountSnapshot(existing, operation.before);
+        await _app.archiveAccount(
+          existing.id,
+          archived: _dataBool(operation.after['archived']) ?? true,
+        );
+      case AiDataMutation.merge:
+        final existing = _findAccount(accounts, operation.targetId);
+        final target = _findAccount(
+          accounts,
+          _dataStringOrNull(after['target_account_id']),
+        );
+        if (existing == null || target == null) {
+          throw const AiActionException(
+            '账户或合并目标已不存在，请重新生成计划。',
+            stale: true,
+          );
+        }
+        if (existing.id == target.id ||
+            existing.type != target.type ||
+            existing.type == 'expense' ||
+            existing.type == 'income') {
+          throw const AiActionException('账户合并目标无效。', stale: true);
+        }
+        _validateBalanceAccountSnapshot(existing, operation.before);
+        await _app.mergeAccounts(
+          sourceId: existing.id,
+          targetId: target.id,
+        );
     }
   }
 
@@ -568,6 +1250,9 @@ class AiActionExecutor {
         final existing = await _requireRecurringRule(recurring, targetId);
         _validateRecurringSnapshot(existing, before);
         await recurring.deleteForBook(id: existing.id, bookId: bookId);
+      case AiDataMutation.archive:
+      case AiDataMutation.merge:
+        throw const AiActionException('周期规则不支持归档或合并。');
     }
   }
 
@@ -616,6 +1301,9 @@ class AiActionExecutor {
         }
         _validateMerchantRuleSnapshot(existing, before);
         await store.remove(existing.id!);
+      case AiDataMutation.archive:
+      case AiDataMutation.merge:
+        throw const AiActionException('商户规则不支持归档或合并。');
     }
   }
 
@@ -625,9 +1313,6 @@ class AiActionExecutor {
       throw const AiActionException('附件存储尚未配置。');
     }
     final operation = _singleDataOperation(plan, AiDataEntity.attachment);
-    if (operation.mutation != AiDataMutation.delete) {
-      throw const AiActionException('附件计划只支持删除。');
-    }
     final targetId = operation.targetId?.trim();
     if (targetId == null || targetId.isEmpty) {
       throw const AiActionException('附件目标缺失。');
@@ -646,8 +1331,25 @@ class AiActionExecutor {
         stale: true,
       );
     }
-    await attachments.deleteForBook(id: existing.id, bookId: bookId);
-    _pendingAttachmentByteDeletes.add(existing.relativePath);
+    switch (operation.mutation) {
+      case AiDataMutation.delete:
+        await attachments.deleteForBook(id: existing.id, bookId: bookId);
+        _pendingAttachmentByteDeletes.add(existing.relativePath);
+      case AiDataMutation.update:
+        final transactionId = _requiredDataString(
+          operation.after,
+          'transaction_id',
+        );
+        await attachments.relink(
+          id: existing.id,
+          bookId: bookId,
+          transactionId: transactionId,
+        );
+      case AiDataMutation.create:
+      case AiDataMutation.archive:
+      case AiDataMutation.merge:
+        throw const AiActionException('附件计划只支持删除或重新关联。');
+    }
   }
 
   Future<void> _validateRecurringReferences(
@@ -870,6 +1572,21 @@ class AiActionExecutor {
     }
   }
 
+  void _validateBalanceAccountSnapshot(
+    Account current,
+    Map<String, Object?> before,
+  ) {
+    if (current.bookId != bookId ||
+        (current.type != 'asset' && current.type != 'liability') ||
+        current.name != before['name']?.toString() ||
+        current.type != before['type']?.toString()) {
+      throw const AiActionException(
+        '账户已变化，请重新生成计划。',
+        stale: true,
+      );
+    }
+  }
+
   AiDataOperation _singleDataOperation(
     AiActionPlan plan,
     AiDataEntity entity,
@@ -961,6 +1678,36 @@ class AiActionExecutor {
       allowComplexEntries: true,
     );
     await _app.deleteTransactionFromAi(
+      transactionId: current.id,
+      baseVersion: current.version,
+    );
+  }
+
+  Future<void> _executeRestoreTransaction(AiActionPlan plan) async {
+    final operation = _singleDataOperation(plan, AiDataEntity.transaction);
+    final targetId = operation.targetId?.trim();
+    if (targetId == null || targetId.isEmpty) {
+      throw const AiActionException('恢复交易缺少目标标识。');
+    }
+    final current = await _ledger.getEditableTransaction(
+      bookId: bookId,
+      transactionId: targetId,
+      includeDeleted: true,
+    );
+    if (current == null || current.deletedAt == null) {
+      throw const AiActionException(
+        '交易没有被删除，或已经恢复。',
+        stale: true,
+      );
+    }
+    final before = AiTransactionSnapshot.tryParse(operation.before);
+    if (before == null || !before.matches(current)) {
+      throw const AiActionException(
+        '交易在删除后发生了变化，请重新生成恢复计划。',
+        stale: true,
+      );
+    }
+    await _app.restoreTransactionFromAi(
       transactionId: current.id,
       baseVersion: current.version,
     );

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/l10n.dart';
 import '../platform/secure_storage.dart';
+import 'agent/reasoning_level.dart';
 import 'ai_models.dart';
 
 abstract interface class AiSettingsStore {
@@ -83,6 +84,17 @@ class PlatformAiSettingsStore implements AiSettingsStore {
       chatExecutionMode: AiChatExecutionMode.tryParse(
         config['chatExecutionMode'] as String?,
       ),
+      memoryMode: AiMemoryMode.tryParse(config['memoryMode'] as String?),
+      reasoningLevel: AiReasoningLevel.tryParse(
+        config['reasoningLevel'] as String?,
+      ),
+      policy: config['autonomousPolicy'] is Map
+          ? AiAutonomousPolicy.fromJson(
+              Map<String, dynamic>.from(
+                config['autonomousPolicy'] as Map,
+              ),
+            )
+          : const AiAutonomousPolicy(),
     );
   }
 
@@ -110,6 +122,9 @@ class PlatformAiSettingsStore implements AiSettingsStore {
         'promptPreset': settings.promptPreset.name,
         'customSystemPrompt': settings.customSystemPrompt,
         'chatExecutionMode': settings.chatExecutionMode.name,
+        'memoryMode': settings.memoryMode.name,
+        'reasoningLevel': settings.reasoningLevel.name,
+        'autonomousPolicy': settings.policy.toJson(),
       }),
     );
     if (!written) {
@@ -156,6 +171,9 @@ class AiSettingsController extends ChangeNotifier {
       promptPreset: settings.promptPreset,
       customSystemPrompt: settings.customSystemPrompt.trim(),
       chatExecutionMode: settings.chatExecutionMode,
+      memoryMode: settings.memoryMode,
+      reasoningLevel: settings.reasoningLevel,
+      policy: settings.policy,
     );
     await _store.write(normalized);
     if (_disposed) return;

@@ -1,4 +1,5 @@
 import '../l10n/l10n.dart';
+import 'agent/reasoning_level.dart';
 
 enum InsightKind { daily, monthly }
 
@@ -112,6 +113,146 @@ enum AiChatExecutionMode {
   }
 }
 
+enum AiMemoryMode {
+  off,
+  conversation,
+  book,
+  allBooks;
+
+  static const defaultMode = AiMemoryMode.book;
+
+  String get label => switch (this) {
+        off => '关闭',
+        conversation => '当前对话',
+        book => '当前账本',
+        allBooks => '所有账本',
+      };
+
+  String get subtitle => switch (this) {
+        off => '不保存长期记忆，只保留本次请求必需的数据。',
+        conversation => '保存当前会话摘要，删除会话时一并删除。',
+        book => '保存当前账本的分类偏好、账户别名和记账规则。',
+        allBooks => '保存跨账本生效的用户偏好，需要单独开启。',
+      };
+
+  static AiMemoryMode tryParse(String? raw) {
+    for (final mode in values) {
+      if (mode.name == raw) return mode;
+    }
+    return defaultMode;
+  }
+}
+
+/// Hard limits for autonomous writes. Values are kept in minor currency units
+/// because the model never sees or supplies raw floating point amounts.
+class AiAutonomousPolicy {
+  const AiAutonomousPolicy({
+    this.maxTargets = defaultMaxTargets,
+    this.maxAmountMinor = defaultMaxAmountMinor,
+    this.maxPlansPerTurn = defaultMaxPlansPerTurn,
+    this.requireBiometricAboveMinor = defaultRequireBiometricAboveMinor,
+    this.allowCreateTransaction = true,
+    this.allowUpdateTransaction = true,
+    this.allowUpdateBudget = true,
+    this.allowUpdateCategory = false,
+    this.allowUpdateAccount = false,
+  });
+
+  static const defaultMaxTargets = 20;
+  static const defaultMaxAmountMinor = '1000000';
+  static const defaultMaxPlansPerTurn = 3;
+  static const defaultRequireBiometricAboveMinor = '500000';
+
+  final int maxTargets;
+  final String maxAmountMinor;
+  final int maxPlansPerTurn;
+  final String requireBiometricAboveMinor;
+  final bool allowCreateTransaction;
+  final bool allowUpdateTransaction;
+  final bool allowUpdateBudget;
+  final bool allowUpdateCategory;
+  final bool allowUpdateAccount;
+
+  BigInt get maxAmount => _positiveOrDefault(
+        maxAmountMinor,
+        BigInt.parse(defaultMaxAmountMinor),
+      );
+
+  BigInt get biometricAmount => _positiveOrDefault(
+        requireBiometricAboveMinor,
+        BigInt.parse(defaultRequireBiometricAboveMinor),
+      );
+
+  int get safeMaxTargets => maxTargets <= 0 ? defaultMaxTargets : maxTargets;
+
+  int get safeMaxPlansPerTurn =>
+      maxPlansPerTurn <= 0 ? defaultMaxPlansPerTurn : maxPlansPerTurn;
+
+  AiAutonomousPolicy copyWith({
+    int? maxTargets,
+    String? maxAmountMinor,
+    int? maxPlansPerTurn,
+    String? requireBiometricAboveMinor,
+    bool? allowCreateTransaction,
+    bool? allowUpdateTransaction,
+    bool? allowUpdateBudget,
+    bool? allowUpdateCategory,
+    bool? allowUpdateAccount,
+  }) {
+    return AiAutonomousPolicy(
+      maxTargets: maxTargets ?? this.maxTargets,
+      maxAmountMinor: maxAmountMinor ?? this.maxAmountMinor,
+      maxPlansPerTurn: maxPlansPerTurn ?? this.maxPlansPerTurn,
+      requireBiometricAboveMinor:
+          requireBiometricAboveMinor ?? this.requireBiometricAboveMinor,
+      allowCreateTransaction:
+          allowCreateTransaction ?? this.allowCreateTransaction,
+      allowUpdateTransaction:
+          allowUpdateTransaction ?? this.allowUpdateTransaction,
+      allowUpdateBudget: allowUpdateBudget ?? this.allowUpdateBudget,
+      allowUpdateCategory: allowUpdateCategory ?? this.allowUpdateCategory,
+      allowUpdateAccount: allowUpdateAccount ?? this.allowUpdateAccount,
+    );
+  }
+
+  Map<String, Object?> toJson() {
+    return {
+      'maxAutonomousTargets': safeMaxTargets,
+      'maxAutonomousAmountMinor': maxAmount.toString(),
+      'maxAutonomousPlansPerTurn': safeMaxPlansPerTurn,
+      'requireBiometricAboveAmountMinor': biometricAmount.toString(),
+      'allowAutonomousCreateTransaction': allowCreateTransaction,
+      'allowAutonomousUpdateTransaction': allowUpdateTransaction,
+      'allowAutonomousUpdateBudget': allowUpdateBudget,
+      'allowAutonomousUpdateCategory': allowUpdateCategory,
+      'allowAutonomousUpdateAccount': allowUpdateAccount,
+    };
+  }
+
+  static AiAutonomousPolicy fromJson(Map<String, dynamic> json) {
+    return AiAutonomousPolicy(
+      maxTargets:
+          _asPositiveInt(json['maxAutonomousTargets']) ?? defaultMaxTargets,
+      maxAmountMinor: _asPositiveMinor(json['maxAutonomousAmountMinor']) ??
+          defaultMaxAmountMinor,
+      maxPlansPerTurn: _asPositiveInt(json['maxAutonomousPlansPerTurn']) ??
+          defaultMaxPlansPerTurn,
+      requireBiometricAboveMinor:
+          _asPositiveMinor(json['requireBiometricAboveAmountMinor']) ??
+              defaultRequireBiometricAboveMinor,
+      allowCreateTransaction:
+          _asBool(json['allowAutonomousCreateTransaction']) ?? true,
+      allowUpdateTransaction:
+          _asBool(json['allowAutonomousUpdateTransaction']) ?? true,
+      allowUpdateBudget: _asBool(json['allowAutonomousUpdateBudget']) ?? true,
+      allowUpdateCategory:
+          _asBool(json['allowAutonomousUpdateCategory']) ?? false,
+      allowUpdateAccount:
+          _asBool(json['allowAutonomousUpdateAccount']) ?? false,
+    );
+  }
+}
+
 class AiSettings {
   const AiSettings({
     required this.apiKey,
@@ -122,7 +263,10 @@ class AiSettings {
     this.promptPreset = AiPromptPreset.balanced,
     this.customSystemPrompt = '',
     this.chatExecutionMode = AiChatExecutionMode.confirm,
-  });
+    this.memoryMode = AiMemoryMode.book,
+    AiReasoningLevel? reasoningLevel,
+    this.policy = const AiAutonomousPolicy(),
+  }) : _reasoningLevel = reasoningLevel;
 
   static const defaultBaseUrl = 'https://api.deepseek.com';
   static const defaultModel = 'deepseek-v4-flash';
@@ -144,9 +288,23 @@ class AiSettings {
   final AiPromptPreset promptPreset;
   final String customSystemPrompt;
   final AiChatExecutionMode chatExecutionMode;
+  final AiMemoryMode memoryMode;
+  final AiReasoningLevel? _reasoningLevel;
+  final AiAutonomousPolicy policy;
 
   bool get isConfigured => apiKey.trim().isNotEmpty;
   bool get isAutonomous => chatExecutionMode == AiChatExecutionMode.autonomous;
+
+  AiReasoningLevel get reasoningLevel =>
+      _reasoningLevel ?? AiReasoningLevel.defaultLevel;
+
+  bool get hasExplicitReasoningLevel => _reasoningLevel != null;
+
+  /// Keeps the historical 12-round budget for callers that have not opted into
+  /// the reasoning setting yet, while persisted settings use the spec budget.
+  int get effectiveMaxToolRounds => reasoningLevel.maxToolRounds;
+
+  Duration get effectiveReasoningTimeout => reasoningLevel.timeout;
 
   String get resolvedPromptVersion {
     if (promptPreset == AiPromptPreset.custom) {
@@ -239,6 +397,10 @@ class AiSettings {
     AiPromptPreset? promptPreset,
     String? customSystemPrompt,
     AiChatExecutionMode? chatExecutionMode,
+    AiMemoryMode? memoryMode,
+    AiReasoningLevel? reasoningLevel,
+    bool clearReasoningLevel = false,
+    AiAutonomousPolicy? policy,
   }) {
     return AiSettings(
       apiKey: apiKey ?? this.apiKey,
@@ -249,8 +411,33 @@ class AiSettings {
       promptPreset: promptPreset ?? this.promptPreset,
       customSystemPrompt: customSystemPrompt ?? this.customSystemPrompt,
       chatExecutionMode: chatExecutionMode ?? this.chatExecutionMode,
+      memoryMode: memoryMode ?? this.memoryMode,
+      reasoningLevel:
+          clearReasoningLevel ? null : (reasoningLevel ?? _reasoningLevel),
+      policy: policy ?? this.policy,
     );
   }
+}
+
+BigInt _positiveOrDefault(String raw, BigInt fallback) {
+  final parsed = BigInt.tryParse(raw.trim());
+  return parsed == null || parsed <= BigInt.zero ? fallback : parsed;
+}
+
+int? _asPositiveInt(Object? raw) {
+  final parsed = int.tryParse(raw?.toString() ?? '');
+  return parsed == null || parsed <= 0 ? null : parsed;
+}
+
+String? _asPositiveMinor(Object? raw) {
+  final parsed = BigInt.tryParse(raw?.toString().trim() ?? '');
+  return parsed == null || parsed <= BigInt.zero ? null : parsed.toString();
+}
+
+bool? _asBool(Object? raw) {
+  if (raw is bool) return raw;
+  if (raw is num) return raw != 0;
+  return null;
 }
 
 String fnv1aHex(String value) {
@@ -268,12 +455,16 @@ class AiChatRequest {
     required this.systemPrompt,
     required this.userPrompt,
     this.sessionId,
+    this.reasoningLevel,
+    this.timeout,
   });
 
   final AiSettings settings;
   final String systemPrompt;
   final String userPrompt;
   final String? sessionId;
+  final AiReasoningLevel? reasoningLevel;
+  final Duration? timeout;
 }
 
 class AiChatResult {

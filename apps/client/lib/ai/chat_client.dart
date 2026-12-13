@@ -33,7 +33,7 @@ class OpenAiCompatibleChatClient implements AiChatClient {
             includeContentType: true,
           ),
           sendTimeout: const Duration(seconds: 20),
-          receiveTimeout: const Duration(seconds: 45),
+          receiveTimeout: request.timeout ?? const Duration(seconds: 45),
         ),
       );
       final result = _parseResponse(
@@ -94,6 +94,8 @@ Map<String, dynamic> _requestBody(
   AiWireProtocol protocol,
 ) {
   final settings = request.settings;
+  final reasoning = request.reasoningLevel ??
+      (settings.hasExplicitReasoningLevel ? settings.reasoningLevel : null);
   final selectedModel = settings.model.trim().isEmpty
       ? AiSettings.defaultModel
       : settings.model.trim();
@@ -108,7 +110,12 @@ Map<String, dynamic> _requestBody(
         'max_tokens': 800,
         'temperature': 0.3,
         if (settings.usesDeepSeekThinking)
-          'thinking': const {'type': 'disabled'},
+          'thinking': {
+            'type':
+                reasoning?.deepSeekThinking == true ? 'enabled' : 'disabled',
+          }
+        else if (reasoning != null && reasoning.chatReasoningEffort != null)
+          'reasoning_effort': reasoning.chatReasoningEffort,
       },
     AiWireProtocol.messages => {
         'model': selectedModel,
@@ -118,6 +125,7 @@ Map<String, dynamic> _requestBody(
         ],
         'max_tokens': 800,
         'temperature': 0.3,
+        if (reasoning != null) 'metadata': {'reasoning_level': reasoning.name},
       },
     AiWireProtocol.responses => {
         'model': selectedModel,
@@ -125,6 +133,8 @@ Map<String, dynamic> _requestBody(
         'input': request.userPrompt,
         'max_output_tokens': 800,
         'temperature': 0.3,
+        if (reasoning?.responsesEffort != null)
+          'reasoning': {'effort': reasoning!.responsesEffort},
       },
   };
 }

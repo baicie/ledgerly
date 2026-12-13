@@ -147,6 +147,85 @@ class LedgerAppService {
     );
   }
 
+  Future<String> createAdjustmentFromAi({
+    required List<({String accountId, BigInt amountMinor})> entries,
+    DateTime? occurredAt,
+    String? description,
+    String? source,
+    String? clientEventId,
+    String? sourceEventFingerprint,
+  }) async {
+    if (entries.length < 2) {
+      throw ArgumentError.value(entries, 'entries', '调整交易至少需要两个分录');
+    }
+
+    final accounts = await _repo.listAccounts(bookId.value);
+    final accountsById = {for (final account in accounts) account.id: account};
+    domain.CurrencyCode? currency;
+    var total = BigInt.zero;
+    for (var index = 0; index < entries.length; index++) {
+      final entry = entries[index];
+      final account = accountsById[entry.accountId];
+      if (account == null) {
+        throw StateError('entries[$index].accountId 不属于当前账本');
+      }
+      if (entry.amountMinor == BigInt.zero) {
+        throw ArgumentError.value(
+          entry.amountMinor,
+          'entries[$index].amountMinor',
+          '金额不能为零',
+        );
+      }
+      final entryCurrency = domain.CurrencyCode.parse(account.currencyCode);
+      if (currency == null) {
+        currency = entryCurrency;
+      } else if (currency != entryCurrency) {
+        throw ArgumentError.value(
+          account.currencyCode,
+          'entries[$index].accountId',
+          '调整交易的所有分录必须使用同一货币',
+        );
+      }
+      total += entry.amountMinor;
+    }
+    if (total != BigInt.zero) {
+      throw ArgumentError.value(total, 'entries', '调整交易分录之和必须为零');
+    }
+
+    final transactionId = _repo.newId();
+    final id = domain.TransactionId(transactionId);
+    final tx = domain.LedgerTransaction(
+      id: id,
+      bookId: bookId,
+      occurredAt: (occurredAt ?? DateTime.now()).toUtc(),
+      description: description,
+      entries: [
+        for (var index = 0; index < entries.length; index++)
+          domain.TransactionEntry(
+            id: domain.EntryId('$transactionId-$index'),
+            transactionId: id,
+            accountId: domain.AccountId(entries[index].accountId),
+            amount: domain.Money(
+              minorUnits: entries[index].amountMinor,
+              currency: currency!,
+            ),
+            index: index,
+          ),
+      ],
+      source: source,
+      sourceEventFingerprint: sourceEventFingerprint,
+    );
+    await _repo.saveDomainTransaction(
+      tx,
+      mutationId: _resolveMutationId(
+        source: source,
+        clientEventId: clientEventId,
+      ),
+      sourceEventFingerprint: sourceEventFingerprint,
+    );
+    return transactionId;
+  }
+
   Future<void> createSplitExpense({
     required String fundingAccountId,
     required List<({String expenseAccountId, BigInt amountMinor})> splits,
@@ -470,6 +549,18 @@ class LedgerAppService {
     );
   }
 
+  Future<void> restoreTransactionFromAi({
+    required String transactionId,
+    required int baseVersion,
+  }) {
+    return _repo.restoreTransaction(
+      transactionId,
+      bookId.value,
+      expectedVersion: baseVersion,
+      mutationId: _repo.newId(),
+    );
+  }
+
   domain.LedgerTransaction _buildAiTransaction(
     EditableTransaction next,
     Map<String, Account> accountsById,
@@ -560,6 +651,93 @@ class LedgerAppService {
     } on AccountNameConflictException catch (error) {
       throw ArgumentError.value(name, 'name', error.message);
     }
+  }
+
+  Future<void> archiveAccount(
+    String accountId, {
+    bool archived = true,
+  }) async {
+    final account = await _requireAccountOfType(
+      accountId,
+      const {'asset', 'liability', 'expense', 'income'},
+    );
+    await _repo.archiveLocalAccount(account.id, archived: archived);
+  }
+
+  Future<void> deleteAccount(String accountId) async {
+    final account = await _requireAccountOfType(
+      accountId,
+      const {'asset', 'liability'},
+    );
+    await _repo.deleteLocalAccount(account.id);
+  }
+
+  Future<void> mergeAccounts({
+    required String sourceId,
+    required String targetId,
+  }) async {
+    final source = await _requireAccountOfType(
+      sourceId,
+      const {'asset', 'liability'},
+    );
+    final target = await _requireAccountOfType(
+      targetId,
+      const {'asset', 'liability'},
+    );
+    if (source.type != target.type) {
+      throw StateError('merged accounts must have the same type');
+    }
+    await _repo.mergeLocalAccount(source.id, target.id);
+  }
+
+  Future<void> deleteCategory(String categoryId) async {
+    final category = await _requireAccountOfType(
+      categoryId,
+      const {'expense', 'income'},
+    );
+    await _repo.deleteLocalAccount(category.id);
+  }
+
+  Future<void> mergeCategories({
+    required String sourceId,
+    required String targetId,
+  }) async {
+    final source = await _requireAccountOfType(
+      sourceId,
+      const {'expense', 'income'},
+    );
+    final target = await _requireAccountOfType(
+      targetId,
+      const {'expense', 'income'},
+    );
+    if (source.type != target.type) {
+      throw StateError('merged categories must have the same type');
+    }
+    await _repo.mergeLocalAccount(source.id, target.id);
+  }
+
+  Future<Account> _requireAccountOfType(
+    String accountId,
+    Set<String> allowedTypes,
+  ) async {
+    final accounts = await _repo.listAccounts(
+      bookId.value,
+      includeArchived: true,
+    );
+    Account? account;
+    for (final candidate in accounts) {
+      if (candidate.id == accountId) {
+        account = candidate;
+        break;
+      }
+    }
+    if (account == null) {
+      throw StateError('account not found');
+    }
+    if (!allowedTypes.contains(account.type)) {
+      throw StateError('unsupported account type: ${account.type}');
+    }
+    return account;
   }
 
   String _normalizeAccountName(String name) {

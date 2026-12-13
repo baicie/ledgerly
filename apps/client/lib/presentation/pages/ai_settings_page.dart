@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../ai/agent/reasoning_level.dart';
 import '../../ai/ai_models.dart';
 import '../../l10n/l10n.dart';
 import '../ai_providers.dart';
@@ -19,10 +21,17 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
   final _baseUrlController = TextEditingController();
   final _modelController = TextEditingController();
   final _customPromptController = TextEditingController();
+  final _maxTargetsController = TextEditingController();
+  final _maxAmountController = TextEditingController();
+  final _maxPlansController = TextEditingController();
+  final _biometricAmountController = TextEditingController();
   var _provider = AiProviderKind.deepseek;
   var _promptPreset = AiPromptPreset.balanced;
   var _autoGenerate = true;
   var _chatExecutionMode = AiChatExecutionMode.confirm;
+  var _memoryMode = AiMemoryMode.book;
+  var _reasoningLevel = AiReasoningLevel.balanced;
+  var _policy = const AiAutonomousPolicy();
   var _obscureKey = true;
   var _saving = false;
   var _testing = false;
@@ -36,6 +45,10 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
     _baseUrlController.dispose();
     _modelController.dispose();
     _customPromptController.dispose();
+    _maxTargetsController.dispose();
+    _maxAmountController.dispose();
+    _maxPlansController.dispose();
+    _biometricAmountController.dispose();
     super.dispose();
   }
 
@@ -49,6 +62,13 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
     _promptPreset = settings.promptPreset;
     _autoGenerate = settings.autoGenerate;
     _chatExecutionMode = settings.chatExecutionMode;
+    _memoryMode = settings.memoryMode;
+    _reasoningLevel = settings.reasoningLevel;
+    _policy = settings.policy;
+    _maxTargetsController.text = '${_policy.safeMaxTargets}';
+    _maxAmountController.text = _yuanText(_policy.maxAmount);
+    _maxPlansController.text = '${_policy.safeMaxPlansPerTurn}';
+    _biometricAmountController.text = _yuanText(_policy.biometricAmount);
     _loaded = true;
   }
 
@@ -62,6 +82,22 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
       promptPreset: _promptPreset,
       customSystemPrompt: _customPromptController.text,
       chatExecutionMode: _chatExecutionMode,
+      memoryMode: _memoryMode,
+      reasoningLevel: _reasoningLevel,
+      policy: _policy.copyWith(
+        maxTargets: _positiveInt(_maxTargetsController.text) ??
+            AiAutonomousPolicy.defaultMaxTargets,
+        maxAmountMinor: _minorText(
+          _maxAmountController.text,
+          AiAutonomousPolicy.defaultMaxAmountMinor,
+        ),
+        maxPlansPerTurn: _positiveInt(_maxPlansController.text) ??
+            AiAutonomousPolicy.defaultMaxPlansPerTurn,
+        requireBiometricAboveMinor: _minorText(
+          _biometricAmountController.text,
+          AiAutonomousPolicy.defaultRequireBiometricAboveMinor,
+        ),
+      ),
     );
   }
 
@@ -335,6 +371,45 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
                       Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
+                          '思考等级',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<AiReasoningLevel>(
+                        key: Key(
+                          'ai-settings-reasoning-${_reasoningLevel.name}',
+                        ),
+                        initialValue: _reasoningLevel,
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.psychology_outlined),
+                        ),
+                        items: [
+                          for (final level in AiReasoningLevel.values)
+                            DropdownMenuItem(
+                              value: level,
+                              child: Text(
+                                '${level.label} · ${level.maxToolRounds} 轮工具',
+                              ),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setState(() => _reasoningLevel = value);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _reasoningLevel.subtitle,
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
                           l10nOf(context).aiChatModeTitle,
                           style: Theme.of(context).textTheme.labelLarge,
                         ),
@@ -393,6 +468,154 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
                           ),
                         ),
                       ],
+                      if (_chatExecutionMode ==
+                          AiChatExecutionMode.autonomous) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          '自主执行上限',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key(
+                                  'ai-settings-max-autonomous-targets',
+                                ),
+                                controller: _maxTargetsController,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: '最多目标数',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                key: const Key(
+                                  'ai-settings-max-autonomous-amount',
+                                ),
+                                controller: _maxAmountController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: '金额上限',
+                                  suffixText: '元',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key(
+                                  'ai-settings-max-autonomous-plans',
+                                ),
+                                controller: _maxPlansController,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: '每轮计划数',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                key: const Key(
+                                  'ai-settings-biometric-amount',
+                                ),
+                                controller: _biometricAmountController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: '生物识别阈值',
+                                  suffixText: '元',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        SwitchListTile(
+                          key: const Key(
+                            'ai-settings-autonomous-category',
+                          ),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('允许自主修改分类'),
+                          value: _policy.allowUpdateCategory,
+                          onChanged: (value) => setState(
+                            () => _policy = _policy.copyWith(
+                              allowUpdateCategory: value,
+                            ),
+                          ),
+                        ),
+                        SwitchListTile(
+                          key: const Key(
+                            'ai-settings-autonomous-account',
+                          ),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('允许自主修改账户'),
+                          value: _policy.allowUpdateAccount,
+                          onChanged: (value) => setState(
+                            () => _policy = _policy.copyWith(
+                              allowUpdateAccount: value,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '记忆范围',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<AiMemoryMode>(
+                        key: Key(
+                          'ai-settings-memory-mode-${_memoryMode.name}',
+                        ),
+                        initialValue: _memoryMode,
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.memory_outlined),
+                        ),
+                        items: [
+                          for (final mode in AiMemoryMode.values)
+                            DropdownMenuItem(
+                              value: mode,
+                              child: Text(mode.label),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) return;
+                          setState(() => _memoryMode = value);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _memoryMode.subtitle,
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        key: const Key('ai-settings-open-memory-center'),
+                        onPressed: () => context.push<void>(
+                          '/settings/ai/memory',
+                        ),
+                        icon: const Icon(Icons.manage_history_rounded),
+                        label: const Text('打开记忆中心'),
+                      ),
                       SwitchListTile(
                         key: const Key('ai-settings-auto-generate'),
                         contentPadding: EdgeInsets.zero,
@@ -477,4 +700,22 @@ class _AiSettingsPageState extends ConsumerState<AiSettingsPage> {
         '${l10n.aiCapabilityUsage(_provider.usageHint)}\n'
         '${l10n.aiChatPrivacy}';
   }
+}
+
+int? _positiveInt(String raw) {
+  final value = int.tryParse(raw.trim());
+  return value == null || value <= 0 ? null : value;
+}
+
+String _yuanText(BigInt minor) {
+  final yuan = minor ~/ BigInt.from(100);
+  final cents = (minor % BigInt.from(100)).toString().padLeft(2, '0');
+  return '$yuan.$cents';
+}
+
+String _minorText(String raw, String fallback) {
+  final value = double.tryParse(raw.trim().replaceAll(',', ''));
+  if (value == null || value <= 0 || !value.isFinite) return fallback;
+  final minor = BigInt.from((value * 100).round());
+  return minor <= BigInt.zero ? fallback : minor.toString();
 }

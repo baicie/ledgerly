@@ -186,6 +186,23 @@ WHERE id = ? AND book_id = ?
         [conversationId],
       );
       await _db.customStatement(
+        '''
+DELETE FROM ai_memory_events
+WHERE memory_id IN (
+  SELECT id FROM ai_memories
+  WHERE scope = 'conversation' AND source_conversation_id = ?
+)
+''',
+        [conversationId],
+      );
+      await _db.customStatement(
+        '''
+DELETE FROM ai_memories
+WHERE scope = 'conversation' AND source_conversation_id = ?
+''',
+        [conversationId],
+      );
+      await _db.customStatement(
         'DELETE FROM ai_messages WHERE conversation_id = ?',
         [conversationId],
       );
@@ -202,6 +219,25 @@ WHERE id = ? AND book_id = ?
         '''
 DELETE FROM ai_action_plans
 WHERE book_id = ?
+''',
+        [bookId],
+      );
+      await _db.customStatement(
+        '''
+DELETE FROM ai_memory_events
+WHERE memory_id IN (
+  SELECT id FROM ai_memories
+  WHERE scope = 'conversation' AND source_conversation_id IN
+    (SELECT id FROM ai_conversations WHERE book_id = ?)
+)
+''',
+        [bookId],
+      );
+      await _db.customStatement(
+        '''
+DELETE FROM ai_memories
+WHERE scope = 'conversation' AND source_conversation_id IN
+  (SELECT id FROM ai_conversations WHERE book_id = ?)
 ''',
         [bookId],
       );

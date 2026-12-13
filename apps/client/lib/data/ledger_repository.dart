@@ -130,6 +130,7 @@ class LedgerRepository {
             type: type,
             currencyCode: 'CNY',
             parentAccountId: Value(parentAccountId),
+            archivedAt: const Value(null),
           ),
           mode: InsertMode.insertOrIgnore,
         );
@@ -190,18 +191,32 @@ class LedgerRepository {
     await _ensureDefaultCategories(bookId);
   }
 
-  Future<List<Account>> listAccounts(String bookId) {
-    return (_db.select(_db.accounts)..where((t) => t.bookId.equals(bookId)))
-        .get();
+  Future<List<Account>> listAccounts(
+    String bookId, {
+    bool includeArchived = false,
+  }) {
+    final query = _db.select(_db.accounts)
+      ..where((t) => t.bookId.equals(bookId));
+    if (!includeArchived) {
+      query.where((table) => table.archivedAt.isNull());
+    }
+    return query.get();
   }
 
-  Future<List<Account>> listCategories(String bookId, String type) {
-    return (_db.select(_db.accounts)
-          ..where(
-            (table) => table.bookId.equals(bookId) & table.type.equals(type),
-          )
-          ..orderBy([(table) => OrderingTerm.asc(table.name)]))
-        .get();
+  Future<List<Account>> listCategories(
+    String bookId,
+    String type, {
+    bool includeArchived = false,
+  }) {
+    final query = _db.select(_db.accounts)
+      ..where(
+        (table) => table.bookId.equals(bookId) & table.type.equals(type),
+      )
+      ..orderBy([(table) => OrderingTerm.asc(table.name)]);
+    if (!includeArchived) {
+      query.where((table) => table.archivedAt.isNull());
+    }
+    return query.get();
   }
 
   Future<void> upsertAccount({
@@ -210,6 +225,7 @@ class LedgerRepository {
     required String name,
     required String type,
     String? parentAccountId,
+    DateTime? archivedAt,
   }) {
     return _db.into(_db.accounts).insertOnConflictUpdate(
           AccountsCompanion.insert(
@@ -219,6 +235,7 @@ class LedgerRepository {
             type: type,
             currencyCode: 'CNY',
             parentAccountId: Value(parentAccountId),
+            archivedAt: Value(archivedAt),
           ),
         );
   }
@@ -247,6 +264,7 @@ class LedgerRepository {
               type: type,
               currencyCode: currencyCode,
               parentAccountId: Value(parentAccountId),
+              archivedAt: const Value(null),
             ),
           );
       await _queueAccountMutation(
@@ -259,6 +277,7 @@ class LedgerRepository {
         type: type,
         currencyCode: currencyCode,
         parentAccountId: parentAccountId,
+        archived: false,
         createdAt: createdAt,
       );
     });
@@ -293,6 +312,7 @@ class LedgerRepository {
         type: account.type,
         currencyCode: account.currencyCode,
         parentAccountId: account.parentAccountId,
+        archived: account.archivedAt != null,
         createdAt: DateTime.now().toUtc(),
       );
     });
@@ -333,9 +353,229 @@ class LedgerRepository {
         type: account.type,
         currencyCode: account.currencyCode,
         parentAccountId: parentAccountId,
+        archived: account.archivedAt != null,
         createdAt: DateTime.now().toUtc(),
       );
     });
+  }
+
+  Future<void> archiveLocalAccount(
+    String id, {
+    bool archived = true,
+  }) async {
+    final currentDeviceId = await deviceId;
+    await _db.transaction(() async {
+      final account = await (_db.select(_db.accounts)
+            ..where((table) => table.id.equals(id)))
+          .getSingleOrNull();
+      if (account == null) throw StateError('account not found');
+      if ((account.archivedAt != null) == archived) return;
+
+      await (_db.update(_db.accounts)..where((table) => table.id.equals(id)))
+          .write(
+        AccountsCompanion(
+          archivedAt: Value(archived ? DateTime.now().toUtc() : null),
+        ),
+      );
+      await _queueAccountMutation(
+        mutationId: newId(),
+        bookId: account.bookId,
+        deviceId: currentDeviceId,
+        entityId: account.id,
+        operation: 'update',
+        name: account.name,
+        type: account.type,
+        currencyCode: account.currencyCode,
+        parentAccountId: account.parentAccountId,
+        archived: archived,
+        createdAt: DateTime.now().toUtc(),
+      );
+    });
+  }
+
+  Future<void> deleteLocalAccount(String id) async {
+    final currentDeviceId = await deviceId;
+    await _db.transaction(() async {
+      final account = await (_db.select(_db.accounts)
+            ..where((table) => table.id.equals(id)))
+          .getSingleOrNull();
+      if (account == null) throw StateError('account not found');
+      if (await _accountHasReferences(id)) {
+        throw StateError('account is still referenced');
+      }
+      await (_db.delete(_db.accounts)..where((table) => table.id.equals(id)))
+          .go();
+      await _db.into(_db.pendingMutations).insert(
+            PendingMutationsCompanion.insert(
+              mutationId: newId(),
+              bookId: account.bookId,
+              deviceId: currentDeviceId,
+              entityType: 'account',
+              entityId: account.id,
+              operation: 'delete',
+              baseVersion: 0,
+              payloadJson: jsonEncode({
+                'name': account.name,
+                'accountType': account.type,
+                'currency': account.currencyCode,
+                'parentAccountId': account.parentAccountId,
+              }),
+              createdAt: DateTime.now().toUtc(),
+            ),
+          );
+    });
+  }
+
+  Future<void> mergeLocalAccount(String sourceId, String targetId) async {
+    if (sourceId == targetId) {
+      throw StateError('cannot merge an account into itself');
+    }
+    final currentDeviceId = await deviceId;
+    await _db.transaction(() async {
+      final source = await (_db.select(_db.accounts)
+            ..where((table) => table.id.equals(sourceId)))
+          .getSingleOrNull();
+      final target = await (_db.select(_db.accounts)
+            ..where((table) => table.id.equals(targetId)))
+          .getSingleOrNull();
+      if (source == null || target == null) {
+        throw StateError('account not found');
+      }
+      if (source.bookId != target.bookId || source.type != target.type) {
+        throw StateError('accounts must share a book and type');
+      }
+      if (target.parentAccountId == source.id) {
+        throw StateError('cannot merge a parent into its child');
+      }
+
+      final affectedIds = (await (_db.select(_db.transactionEntries)
+                ..where((table) => table.accountId.equals(source.id)))
+              .get())
+          .map((entry) => entry.transactionId)
+          .toSet()
+          .toList(growable: false);
+      await (_db.update(_db.transactionEntries)
+            ..where((table) => table.accountId.equals(source.id)))
+          .write(TransactionEntriesCompanion(accountId: Value(target.id)));
+      await _db.customStatement(
+        '''
+UPDATE local_budgets
+SET category_account_id = ?
+WHERE category_account_id = ?
+''',
+        [target.id, source.id],
+      );
+      await _db.customStatement(
+        '''
+UPDATE local_recurring_rules
+SET category_account_id = ?
+WHERE category_account_id = ?
+''',
+        [target.id, source.id],
+      );
+      await _db.customStatement(
+        '''
+UPDATE local_recurring_rules
+SET account_id = ?
+WHERE account_id = ?
+''',
+        [target.id, source.id],
+      );
+      await (_db.update(_db.accounts)
+            ..where((table) => table.parentAccountId.equals(source.id)))
+          .write(AccountsCompanion(parentAccountId: Value(target.id)));
+
+      await (_db.update(_db.accounts)
+            ..where((table) => table.id.equals(source.id)))
+          .write(
+        AccountsCompanion(archivedAt: Value(DateTime.now().toUtc())),
+      );
+      await _queueAccountMutation(
+        mutationId: newId(),
+        bookId: source.bookId,
+        deviceId: currentDeviceId,
+        entityId: source.id,
+        operation: 'update',
+        name: source.name,
+        type: source.type,
+        currencyCode: source.currencyCode,
+        parentAccountId: source.parentAccountId,
+        archived: true,
+        createdAt: DateTime.now().toUtc(),
+      );
+      for (final transactionId in affectedIds) {
+        final transaction = await (_db.select(_db.transactions)
+              ..where((table) => table.id.equals(transactionId)))
+            .getSingleOrNull();
+        if (transaction == null) continue;
+        final entries = await (_db.select(_db.transactionEntries)
+              ..where((entry) => entry.transactionId.equals(transactionId))
+              ..orderBy([(entry) => OrderingTerm.asc(entry.entryIndex)]))
+            .get();
+        final nextVersion = transaction.version + 1;
+        await (_db.update(_db.transactions)
+              ..where((table) => table.id.equals(transactionId)))
+            .write(TransactionsCompanion(version: Value(nextVersion)));
+        await _db.into(_db.pendingMutations).insert(
+              PendingMutationsCompanion.insert(
+                mutationId: newId(),
+                bookId: transaction.bookId,
+                deviceId: currentDeviceId,
+                entityType: 'transaction',
+                entityId: transactionId,
+                operation: 'update',
+                baseVersion: transaction.version,
+                payloadJson: _transactionPayloadJson(
+                  description: transaction.description,
+                  occurredAt: transaction.occurredAt,
+                  source: transaction.source,
+                  sourceEventFingerprint: transaction.sourceEventFingerprint,
+                  entries: [
+                    for (final entry in entries)
+                      {
+                        'accountId': entry.accountId,
+                        'amountMinor': entry.amountMinor,
+                        'currency': entry.currencyCode,
+                      },
+                  ],
+                ),
+                createdAt: DateTime.now().toUtc(),
+              ),
+            );
+      }
+    });
+  }
+
+  Future<bool> _accountHasReferences(String accountId) async {
+    final entry = await (_db.select(_db.transactionEntries)
+          ..where((table) => table.accountId.equals(accountId))
+          ..limit(1))
+        .getSingleOrNull();
+    if (entry != null) return true;
+
+    final child = await (_db.select(_db.accounts)
+          ..where((table) => table.parentAccountId.equals(accountId))
+          ..limit(1))
+        .getSingleOrNull();
+    if (child != null) return true;
+
+    final budget = await _db.customSelect(
+      'SELECT 1 FROM local_budgets WHERE category_account_id = ? LIMIT 1',
+      variables: [Variable<String>(accountId)],
+      readsFrom: {},
+    ).getSingleOrNull();
+    if (budget != null) return true;
+
+    final recurring = await _db.customSelect(
+      '''
+SELECT 1 FROM local_recurring_rules
+WHERE category_account_id = ? OR account_id = ?
+LIMIT 1
+''',
+      variables: [Variable<String>(accountId), Variable<String>(accountId)],
+      readsFrom: {},
+    ).getSingleOrNull();
+    return recurring != null;
   }
 
   Future<void> _ensureUniqueAccountName({
@@ -374,6 +614,7 @@ class LedgerRepository {
     required String type,
     required String currencyCode,
     required String? parentAccountId,
+    required bool archived,
     required DateTime createdAt,
   }) {
     return _db.into(_db.pendingMutations).insert(
@@ -390,6 +631,7 @@ class LedgerRepository {
               'accountType': type,
               'currency': currencyCode,
               'parentAccountId': parentAccountId,
+              if (archived) 'archived': true,
             }),
             createdAt: createdAt,
           ),
@@ -404,6 +646,11 @@ class LedgerRepository {
     final parentAccountId = payload.containsKey('parentAccountId')
         ? Value(payload['parentAccountId'] as String?)
         : const Value<String?>.absent();
+    final archivedAt = payload.containsKey('archived')
+        ? Value<DateTime?>(
+            payload['archived'] == true ? DateTime.now().toUtc() : null,
+          )
+        : const Value<DateTime?>.absent();
     return _db.into(_db.accounts).insertOnConflictUpdate(
           AccountsCompanion.insert(
             id: entityId,
@@ -412,6 +659,7 @@ class LedgerRepository {
             type: payload['accountType'] as String,
             currencyCode: payload['currency'] as String? ?? 'CNY',
             parentAccountId: parentAccountId,
+            archivedAt: archivedAt,
           ),
         );
   }
@@ -421,7 +669,7 @@ class LedgerRepository {
     DateTime? monthStart,
     DateTime? monthEnd,
   }) async {
-    final accounts = await listAccounts(bookId);
+    final accounts = await listAccounts(bookId, includeArchived: true);
     final accountsById = {for (final account in accounts) account.id: account};
     final query = _db.select(_db.transactions)
       ..where((t) => t.bookId.equals(bookId) & t.deletedAt.isNull());
@@ -463,7 +711,7 @@ class LedgerRepository {
     if (limit != null) query.limit(limit);
     final txs = await query.get();
     if (txs.isEmpty) return const [];
-    final accounts = await listAccounts(bookId);
+    final accounts = await listAccounts(bookId, includeArchived: true);
     final accountsById = {for (final account in accounts) account.id: account};
     return _summarizeTransactions(txs, accountsById);
   }
@@ -490,14 +738,49 @@ class LedgerRepository {
     return row.read(count) ?? 0;
   }
 
+  Future<List<TransactionSummary>> listDeletedTransactionSummaries(
+    String bookId, {
+    DateTime? start,
+    DateTime? end,
+    String? keyword,
+    int? limit,
+  }) async {
+    if (limit != null && limit < 0) {
+      throw ArgumentError.value(limit, 'limit', 'limit must not be negative');
+    }
+    final query = _db.select(_db.transactions)
+      ..where(
+        (t) => _summaryFilter(
+          t,
+          bookId: bookId,
+          start: start,
+          end: end,
+          keyword: keyword,
+          deletedOnly: true,
+        ),
+      )
+      ..orderBy([
+        (t) => OrderingTerm.desc(t.occurredAt),
+        (t) => OrderingTerm.desc(t.id),
+      ]);
+    if (limit != null) query.limit(limit);
+    final txs = await query.get();
+    if (txs.isEmpty) return const [];
+    final accounts = await listAccounts(bookId, includeArchived: true);
+    final accountsById = {for (final account in accounts) account.id: account};
+    return _summarizeTransactions(txs, accountsById);
+  }
+
   Expression<bool> _summaryFilter(
     $TransactionsTable table, {
     required String bookId,
     DateTime? start,
     DateTime? end,
     String? keyword,
+    bool deletedOnly = false,
   }) {
-    var filter = table.bookId.equals(bookId) & table.deletedAt.isNull();
+    var filter = table.bookId.equals(bookId) &
+        (deletedOnly ? table.deletedAt.isNotNull() : table.deletedAt.isNull());
     if (start != null) {
       filter = filter & table.occurredAt.isBiggerOrEqualValue(start);
     }
@@ -569,7 +852,19 @@ class LedgerRepository {
     List<TransactionEntry> entries,
     Map<String, Account> accountsById,
   ) {
-    final details = _summarizeTransaction(entries, accountsById);
+    final details = tx.source == 'ai_adjustment'
+        ? _TransactionDetails(
+            kind: TransactionSummaryKind.adjustment,
+            amountMinor: entries.fold<BigInt>(
+                  BigInt.zero,
+                  (total, entry) =>
+                      total + BigInt.parse(entry.amountMinor).abs(),
+                ) ~/
+                BigInt.from(2),
+            categoryName: null,
+            accountName: _firstAccountName(entries, accountsById),
+          )
+        : _summarizeTransaction(entries, accountsById);
     return TransactionSummary(
       id: tx.id,
       occurredAt: tx.occurredAt,
@@ -737,7 +1032,7 @@ class LedgerRepository {
         .getSingleOrNull();
     if (tx == null || (!includeDeleted && tx.deletedAt != null)) return null;
 
-    final accounts = await listAccounts(bookId);
+    final accounts = await listAccounts(bookId, includeArchived: true);
     final accountsById = {for (final account in accounts) account.id: account};
     final entries = await (_db.select(_db.transactionEntries)
           ..where((entry) => entry.transactionId.equals(transactionId)))
@@ -768,6 +1063,98 @@ class LedgerRepository {
       source: tx.source,
       sourceEventFingerprint: tx.sourceEventFingerprint,
       deletedAt: tx.deletedAt,
+    );
+  }
+
+  Future<List<EditableTransaction>> getEditableTransactions({
+    required String bookId,
+    required List<String> transactionIds,
+    bool includeDeleted = false,
+  }) async {
+    if (transactionIds.isEmpty) return const [];
+    final txs = await (_db.select(_db.transactions)
+          ..where(
+            (table) =>
+                table.bookId.equals(bookId) &
+                table.id.isIn(transactionIds) &
+                (includeDeleted
+                    ? const Constant(true)
+                    : table.deletedAt.isNull()),
+          ))
+        .get();
+    if (txs.isEmpty) return const [];
+    final accounts = await listAccounts(bookId, includeArchived: true);
+    final accountsById = {for (final account in accounts) account.id: account};
+    final entries = await (_db.select(_db.transactionEntries)
+          ..where(
+            (entry) => entry.transactionId.isIn(
+              txs.map((transaction) => transaction.id).toList(),
+            ),
+          )
+          ..orderBy([(entry) => OrderingTerm.asc(entry.entryIndex)]))
+        .get();
+    final byTransaction = <String, List<TransactionEntry>>{};
+    for (final entry in entries) {
+      (byTransaction[entry.transactionId] ??= []).add(entry);
+    }
+    final byId = <String, EditableTransaction>{};
+    for (final tx in txs) {
+      final txEntries = byTransaction[tx.id] ?? const <TransactionEntry>[];
+      final details = _summarizeTransaction(txEntries, accountsById);
+      byId[tx.id] = EditableTransaction(
+        id: tx.id,
+        bookId: tx.bookId,
+        version: tx.version,
+        occurredAt: tx.occurredAt,
+        kind: details.kind,
+        amountMinor: details.amountMinor,
+        entryCount: txEntries.length,
+        isAiEditable: _isCanonicalAiEditable(
+          txEntries,
+          accountsById,
+          details.kind,
+        ),
+        description: tx.description,
+        categoryAccountId: details.categoryAccountId,
+        accountId: details.accountId,
+        toAccountId: details.toAccountId,
+        categoryName: details.categoryName,
+        accountName: details.accountName,
+        toAccountName: details.kind == TransactionSummaryKind.transfer
+            ? accountsById[details.toAccountId]?.name
+            : null,
+        source: tx.source,
+        sourceEventFingerprint: tx.sourceEventFingerprint,
+        deletedAt: tx.deletedAt,
+      );
+    }
+    return [
+      for (final id in transactionIds)
+        if (byId[id] case final transaction?) transaction,
+    ];
+  }
+
+  Future<EditableTransaction?> findTransactionBySourceEventFingerprint(
+    String bookId,
+    String fingerprint, {
+    bool includeDeleted = true,
+  }) async {
+    final query = _db.select(_db.transactions)
+      ..where(
+        (table) =>
+            table.bookId.equals(bookId) &
+            table.sourceEventFingerprint.equals(fingerprint),
+      )
+      ..limit(1);
+    if (!includeDeleted) {
+      query.where((table) => table.deletedAt.isNull());
+    }
+    final tx = await query.getSingleOrNull();
+    if (tx == null) return null;
+    return getEditableTransaction(
+      bookId: bookId,
+      transactionId: tx.id,
+      includeDeleted: includeDeleted,
     );
   }
 
@@ -1113,6 +1500,72 @@ class LedgerRepository {
               operation: 'delete',
               baseVersion: tx.version,
               payloadJson: jsonEncode({'deleted': true}),
+              createdAt: DateTime.now().toUtc(),
+            ),
+          );
+    });
+  }
+
+  Future<void> restoreTransaction(
+    String transactionId,
+    String bookId, {
+    int? expectedVersion,
+    String? mutationId,
+  }) async {
+    final currentDeviceId = await deviceId;
+    await _db.transaction(() async {
+      final tx = await (_db.select(_db.transactions)
+            ..where(
+              (table) =>
+                  table.id.equals(transactionId) & table.bookId.equals(bookId),
+            ))
+          .getSingleOrNull();
+      if (tx == null || tx.deletedAt == null) {
+        throw StaleTransactionException('transaction not found');
+      }
+      if (expectedVersion != null && tx.version != expectedVersion) {
+        throw StaleTransactionException(
+          'transaction changed; refresh before editing',
+        );
+      }
+
+      final entries = await (_db.select(_db.transactionEntries)
+            ..where((entry) => entry.transactionId.equals(transactionId))
+            ..orderBy([(entry) => OrderingTerm.asc(entry.entryIndex)]))
+          .get();
+      final nextVersion = tx.version + 1;
+      await (_db.update(_db.transactions)
+            ..where((table) => table.id.equals(transactionId)))
+          .write(
+        TransactionsCompanion(
+          deletedAt: const Value(null),
+          version: Value(nextVersion),
+        ),
+      );
+      final payloadJson = _transactionPayloadJson(
+        description: tx.description,
+        occurredAt: tx.occurredAt,
+        source: tx.source,
+        sourceEventFingerprint: tx.sourceEventFingerprint,
+        entries: [
+          for (final entry in entries)
+            {
+              'accountId': entry.accountId,
+              'amountMinor': entry.amountMinor,
+              'currency': entry.currencyCode,
+            },
+        ],
+      );
+      await _db.into(_db.pendingMutations).insert(
+            PendingMutationsCompanion.insert(
+              mutationId: mutationId ?? newId(),
+              bookId: bookId,
+              deviceId: currentDeviceId,
+              entityType: 'transaction',
+              entityId: transactionId,
+              operation: 'update',
+              baseVersion: tx.version,
+              payloadJson: payloadJson,
               createdAt: DateTime.now().toUtc(),
             ),
           );

@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/legacy.dart';
 
 import '../ai/ai_models.dart';
 import '../ai/ai_settings_store.dart';
+import '../ai/agent/agent_memory.dart';
+import '../ai/agent/agent_run.dart';
 import '../ai/chat_client.dart';
 import '../ai/chat/action_executor.dart';
 import '../ai/chat/action_plan.dart';
@@ -43,6 +45,26 @@ final aiActionPlanStoreProvider = Provider<AiActionPlanStore>((ref) {
   return AiActionPlanStore(ref.watch(databaseProvider));
 });
 
+final aiMemoryStoreProvider = Provider<AiMemoryStore>((ref) {
+  return AiMemoryStore(ref.watch(databaseProvider));
+});
+
+final aiAgentRunStoreProvider = Provider<AiAgentRunStore>((ref) {
+  return AiAgentRunStore(ref.watch(databaseProvider));
+});
+
+final aiAuditStoreProvider = Provider<AiAuditStore>((ref) {
+  return AiAuditStore(ref.watch(databaseProvider));
+});
+
+final aiMemoriesProvider =
+    FutureProvider.autoDispose<List<AiMemory>>((ref) async {
+  final bookId = ref.watch(selectedBookIdProvider);
+  final store = ref.watch(aiMemoryStoreProvider);
+  await store.expireDue();
+  return store.list(bookId: bookId);
+});
+
 final chatToolRegistryProvider = Provider<ChatToolRegistry>((ref) {
   return ChatToolRegistry(
     ledgerRepository: ref.watch(ledgerRepositoryProvider),
@@ -53,6 +75,8 @@ final chatToolRegistryProvider = Provider<ChatToolRegistry>((ref) {
     merchantRuleStore: ref.watch(merchantRuleStoreProvider),
     attachmentRepository: ref.watch(localAttachmentRepositoryProvider),
     budgetWritesEnabled: ref.watch(apiEndpointProvider) == null,
+    memoryStore: ref.watch(aiMemoryStoreProvider),
+    memoryMode: ref.watch(aiSettingsControllerProvider).settings.memoryMode,
   );
 });
 
@@ -61,13 +85,19 @@ final chatServiceProvider = Provider<ChatService>((ref) {
     chatRepository: ref.watch(chatRepositoryProvider),
     chatClient: ref.watch(aiChatClientProvider),
     toolRegistry: ref.watch(chatToolRegistryProvider),
+    memoryStore: ref.watch(aiMemoryStoreProvider),
+    runStore: ref.watch(aiAgentRunStoreProvider),
+    auditStore: ref.watch(aiAuditStoreProvider),
     autoExecutePlan: (plan) async {
       if (!ref.read(aiSettingsControllerProvider).settings.isAutonomous) {
         throw const AiActionException(
           '自主模式已关闭，本轮没有写入账本。请在计划卡片中确认。',
         );
       }
-      await ref.read(aiActionExecutorProvider).confirm(plan.id);
+      await ref.read(aiActionExecutorProvider).confirm(
+            plan.id,
+            autonomous: true,
+          );
       _invalidateAutonomousWrites(ref);
       final latest = await ref.read(aiActionPlanStoreProvider).get(
             plan.id,
@@ -102,6 +132,7 @@ final aiActionExecutorProvider = Provider<AiActionExecutor>((ref) {
     recurringRepository: ref.watch(localRecurringRepositoryProvider),
     merchantRuleStore: ref.watch(merchantRuleStoreProvider),
     attachmentRepository: ref.watch(localAttachmentRepositoryProvider),
+    auditStore: ref.watch(aiAuditStoreProvider),
     localBudgetWritesEnabled: ref.watch(apiEndpointProvider) == null,
   );
 });

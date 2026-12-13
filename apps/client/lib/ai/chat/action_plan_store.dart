@@ -74,6 +74,37 @@ class AiActionPlanStore {
     );
   }
 
+  Future<AiActionPlan> createRestorePlan({
+    required String conversationId,
+    required String bookId,
+    required EditableTransaction target,
+    String? scopeId,
+  }) {
+    if (target.bookId != bookId) {
+      throw const AiActionException('交易不属于当前账本。');
+    }
+    final summary =
+        '恢复 ${_dateOnly(target.occurredAt)} 的「${_displayText(target.description)}」';
+    return _createPlan(
+      conversationId: conversationId,
+      bookId: bookId,
+      type: AiActionType.restoreTransaction,
+      summary: summary,
+      operations: const [],
+      dataOperations: [
+        AiDataOperation(
+          entity: AiDataEntity.transaction,
+          mutation: AiDataMutation.update,
+          targetId: target.id,
+          summary: summary,
+          before: AiTransactionSnapshot.fromEditable(target).toJson(),
+          after: {'restored': true},
+        ),
+      ],
+      scopeId: scopeId,
+    );
+  }
+
   Future<AiActionPlan> createBatchCategoryPlan({
     required String conversationId,
     required String bookId,
@@ -125,6 +156,26 @@ class AiActionPlanStore {
       summary: summary,
       operations: const [],
       dataOperations: operations,
+      scopeId: scopeId,
+    );
+  }
+
+  Future<AiActionPlan> createRawPlan({
+    required String conversationId,
+    required String bookId,
+    required AiActionType type,
+    required String summary,
+    List<AiTransactionOperation> operations = const [],
+    List<AiDataOperation> dataOperations = const [],
+    String? scopeId,
+  }) {
+    return _createPlan(
+      conversationId: conversationId,
+      bookId: bookId,
+      type: type,
+      summary: summary,
+      operations: operations,
+      dataOperations: dataOperations,
       scopeId: scopeId,
     );
   }
@@ -279,6 +330,27 @@ ORDER BY created_at DESC
       for (final row in rows)
         if (_decodePlan(row) case final plan?) plan,
     ];
+  }
+
+  Future<AiActionPlan?> findAppliedUndo(
+    String originalPlanId, {
+    required String bookId,
+  }) async {
+    final rows = await _db.customSelect(
+      '''
+SELECT * FROM ai_action_plans
+WHERE book_id = ? AND status = 'applied'
+ORDER BY created_at DESC
+LIMIT 20
+''',
+      variables: [Variable<String>(bookId)],
+      readsFrom: {},
+    ).get();
+    for (final row in rows) {
+      final plan = _decodePlan(row);
+      if (plan?.scopeId == 'undo:$originalPlanId') return plan;
+    }
+    return null;
   }
 
   Future<bool> markExecuting(

@@ -136,6 +136,52 @@ LIMIT 1
     return rows.isEmpty ? null : _map(rows.single);
   }
 
+  Future<LocalAttachmentRecord> relink({
+    required String id,
+    required String bookId,
+    required String transactionId,
+  }) async {
+    return _db.transaction(() async {
+      final attachment = await get(id: id, bookId: bookId);
+      if (attachment == null) {
+        throw StateError('attachment not found');
+      }
+      final transaction = await (_db.select(_db.transactions)
+            ..where(
+              (table) =>
+                  table.id.equals(transactionId) &
+                  table.bookId.equals(bookId) &
+                  table.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+      if (transaction == null) {
+        throw StateError('transaction not found');
+      }
+
+      final updated = await _db.customUpdate(
+        '''
+UPDATE local_attachments
+SET transaction_id = ?
+WHERE id = ? AND book_id = ?
+''',
+        variables: [
+          Variable<String>(transactionId),
+          Variable<String>(id),
+          Variable<String>(bookId),
+        ],
+        updates: {},
+      );
+      if (updated != 1) {
+        throw StateError('attachment not found');
+      }
+      final relinked = await get(id: id, bookId: bookId);
+      if (relinked == null) {
+        throw StateError('attachment not found');
+      }
+      return relinked;
+    });
+  }
+
   Future<LocalAttachmentRecord> insert({
     String? id,
     required String bookId,
