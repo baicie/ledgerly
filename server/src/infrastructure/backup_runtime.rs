@@ -79,9 +79,21 @@ pub fn run_pg_restore(config: &Config, from: &Path) -> anyhow::Result<()> {
         .database_url
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("DATABASE_URL required"))?;
-    let status = Command::new("pg_restore")
-        .args(["--clean", "--if-exists", "--no-owner", "--dbname", url])
+    // PostgreSQL 17+ clients emit session parameters that older servers do
+    // not recognize. Render the archive to SQL, drop unsupported session
+    // settings, and let psql apply it with fail-fast semantics.
+    let status = Command::new("bash")
+        .args([
+            "-o",
+            "pipefail",
+            "-c",
+            "pg_restore --clean --if-exists --no-owner --file=- \"$1\" \
+             | sed '/^SET transaction_timeout/d' \
+             | psql --set=ON_ERROR_STOP=1 \"$2\"",
+            "ledgerly-restore",
+        ])
         .arg(from)
+        .arg(url)
         .status()?;
     if !status.success() {
         bail!("pg_restore failed");
