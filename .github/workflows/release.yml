@@ -224,7 +224,18 @@ jobs:
           cat > /tmp/notes.md <<EOF
           ## Ledgerly ${{ github.ref_name }}
 
-          ### v0.0.26 highlights
+          ### v0.0.27 highlights
+          - Rebuild the AI ledger agent around one owned run loop: every step reports real progress (querying, preflight, awaiting confirmation, applied, replanning, answer) with bounded tool and request budgets, plus a stop signal that cancels the active request and queued tools.
+          - Prefer native tool calling with one validated tool catalog and schema, and fall back to the text JSON protocol only when the endpoint rejects tools, streaming, or reasoning parameters.
+          - Stream responses over SSE with a byte-level decoder that reassembles split UTF-8 and interleaved tool calls; a truncated or cancelled stream never resumes a partial write.
+          - Run independent read-only tools in parallel (up to three), keep planning, writes, memory, and confirmation strictly serial, and reject mixed batches so the model reads again before it plans.
+          - Add a strict-level read-only preflight that re-validates plans against the current book, revision, targets, amounts, and references before a card appears or a write runs; the fast level blocks complex batch plans.
+          - Persist agent runs and tool observations (local-only schema 17) so a stopped, interrupted, or restarted run resumes from reconciled local receipts and never duplicates a ledger entry.
+          - Bound the model context by serialized UTF-8 bytes (12/24/40/48 KiB by level) with deterministic summaries, tool-result compaction, and field whitelisting that strips IDs, paths, and tokens.
+          - Chat shows each step and the tool counter, adds stop and continue controls, and keeps confirmation inside the existing plan card, in Chinese and English.
+          - Server restore drills tolerate PostgreSQL 17+ \`pg_restore\` session settings, and CI pins the PostgreSQL client used by integration jobs.
+
+          ### Previous v0.0.26 highlights
           - Choose a reasoning level for AI chat: fast, balanced, deep, or strict. The level adjusts model effort, timeout, tool rounds, and local plan validation without weakening write safety.
           - Save and manage long-term preferences with four memory scopes: off, current conversation, current book, and all books. Candidate memories require review, and credentials, full card numbers, IDs, and attachment contents are rejected.
           - Review agent runs, tool observations, and audit events locally. Every AI write now keeps a trace of its mode, risk, target, and result.
@@ -265,6 +276,13 @@ jobs:
           - Reuse the configured OpenAI-compatible provider and API key; the client still talks directly to the model endpoint.
 
           ### Client (cumulative)
+          - AI chat runs one owned agent loop with public progress events, bounded tool and request budgets, and stop/continue controls.
+          - AI chat prefers native tool calling through a validated tool catalog and falls back to the text JSON protocol when an endpoint lacks tool, streaming, or reasoning support.
+          - SSE streaming decodes incrementally, and a cancelled, truncated, or malformed stream never resumes a partial write.
+          - Independent read-only tools run in parallel (up to three); planning, writes, memory, and confirmation stay serial.
+          - The strict reasoning level adds a read-only plan preflight, and the fast level blocks complex batch plans.
+          - Agent runs and tool observations persist locally in schema 17 so stop, restart, and resume reconcile local receipts without duplicate ledger entries.
+          - The model context is budgeted in UTF-8 bytes per reasoning level, with deterministic summaries, tool-result compaction, and field whitelisting.
           - AI chat supports fast, balanced, deep, and strict reasoning levels, with matching tool budgets and local validation depth.
           - Long-term preferences can be scoped to a conversation, the current book, or all books, and managed from the memory center.
           - Executed AI plans can be undone through an audited inverse plan, including restored transactions and reverted budget, rule, category, account, and attachment changes.
@@ -316,6 +334,7 @@ jobs:
           - APKs published before release signing was introduced use a different certificate and must be uninstalled before installing this release.
 
           ### Server
+          - Tolerate newer PostgreSQL \`pg_restore\` session settings during restore drills by rendering the archive to SQL, filtering unsupported settings, and applying it through \`psql\`.
           - Persist transaction business dates in PostgreSQL and use them for reports and budget progress, with compatible backfill for existing data and older clients.
           Docker image: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}\`
           Also tagged \`latest\` when this is a version tag.
