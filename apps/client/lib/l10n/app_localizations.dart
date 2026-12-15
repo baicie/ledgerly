@@ -5951,6 +5951,234 @@ abstract class AppLocalizations {
   /// **'我想修改这笔交易：{date}，{description}，¥{amount}，分类：{category}，账户：{account}。'**
   String aiModifyTransactionPrompt(String date, String description,
       String amount, String category, String account);
+
+  /// No description provided for @aiChatReasoning.
+  ///
+  /// In zh, this message translates to:
+  /// **'思考'**
+  String get aiChatReasoning;
+
+  /// No description provided for @aiChatReasoningFast.
+  ///
+  /// In zh, this message translates to:
+  /// **'快速'**
+  String get aiChatReasoningFast;
+
+  /// No description provided for @aiChatReasoningBalanced.
+  ///
+  /// In zh, this message translates to:
+  /// **'标准'**
+  String get aiChatReasoningBalanced;
+
+  /// No description provided for @aiChatReasoningDeep.
+  ///
+  /// In zh, this message translates to:
+  /// **'深入'**
+  String get aiChatReasoningDeep;
+
+  /// No description provided for @aiChatReasoningStrict.
+  ///
+  /// In zh, this message translates to:
+  /// **'严谨'**
+  String get aiChatReasoningStrict;
+
+  /// No description provided for @aiChatReasoningFastSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'简单查询、单笔草稿和明确的小修改，禁止复杂批量计划。'**
+  String get aiChatReasoningFastSubtitle;
+
+  /// No description provided for @aiChatReasoningBalancedSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'日常记账的默认档位，兼顾速度和校验。'**
+  String get aiChatReasoningBalancedSubtitle;
+
+  /// No description provided for @aiChatReasoningDeepSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'多条件查询、批量修改和复杂交易，可分步核对。'**
+  String get aiChatReasoningDeepSubtitle;
+
+  /// No description provided for @aiChatReasoningStrictSubtitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'高金额、复杂分录和跨实体计划，增加只读预检。'**
+  String get aiChatReasoningStrictSubtitle;
+
+  /// No description provided for @aiChatReasoningBudget.
+  ///
+  /// In zh, this message translates to:
+  /// **'{rounds} 轮 · {seconds} 秒超时'**
+  String aiChatReasoningBudget(int rounds, int seconds);
+
+  /// No description provided for @aiChatPolicyWrite.
+  ///
+  /// In zh, this message translates to:
+  /// **'写入'**
+  String get aiChatPolicyWrite;
+
+  /// No description provided for @aiChatPolicyMemory.
+  ///
+  /// In zh, this message translates to:
+  /// **'记忆'**
+  String get aiChatPolicyMemory;
+
+  /// No description provided for @aiChatPolicyToolBudget.
+  ///
+  /// In zh, this message translates to:
+  /// **'工具预算：{rounds} 轮'**
+  String aiChatPolicyToolBudget(int rounds);
+
+  /// No description provided for @aiChatMemoryOff.
+  ///
+  /// In zh, this message translates to:
+  /// **'关闭'**
+  String get aiChatMemoryOff;
+
+  /// No description provided for @aiChatMemoryConversation.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前对话'**
+  String get aiChatMemoryConversation;
+
+  /// No description provided for @aiChatMemoryBook.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前账本'**
+  String get aiChatMemoryBook;
+
+  /// No description provided for @aiChatMemoryAllBooks.
+  ///
+  /// In zh, this message translates to:
+  /// **'所有账本'**
+  String get aiChatMemoryAllBooks;
+
+  /// No description provided for @aiActionPlanLocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'应用已锁定，未执行修改。'**
+  String get aiActionPlanLocked;
+
+  /// No description provided for @aiActionPlanBiometricReason.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认高风险账本修改'**
+  String get aiActionPlanBiometricReason;
+
+  /// No description provided for @aiActionPlanBiometricBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'身份验证未通过或不可用，未执行修改。'**
+  String get aiActionPlanBiometricBlocked;
+
+  /// No description provided for @aiRunProgressThinking.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在执行…'**
+  String get aiRunProgressThinking;
+
+  /// No description provided for @aiRunProgressWaiting.
+  ///
+  /// In zh, this message translates to:
+  /// **'等待确认'**
+  String get aiRunProgressWaiting;
+
+  /// No description provided for @aiRunProgressWaitingHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'确认或取消前不会写入账本。'**
+  String get aiRunProgressWaitingHint;
+
+  /// No description provided for @aiRunProgressStopping.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在停止…'**
+  String get aiRunProgressStopping;
+
+  /// No description provided for @aiRunProgressPaused.
+  ///
+  /// In zh, this message translates to:
+  /// **'任务已暂停，可继续任务'**
+  String get aiRunProgressPaused;
+
+  /// No description provided for @aiRunProgressFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'执行未完成'**
+  String get aiRunProgressFailed;
+
+  /// No description provided for @aiRunProgressTools.
+  ///
+  /// In zh, this message translates to:
+  /// **'工具 {used} / {limit}'**
+  String aiRunProgressTools(int used, int limit);
+
+  /// No description provided for @aiRunProgressCompletedSteps.
+  ///
+  /// In zh, this message translates to:
+  /// **'已完成 {count} 步'**
+  String aiRunProgressCompletedSteps(int count);
+
+  /// No description provided for @aiRunProgressStop.
+  ///
+  /// In zh, this message translates to:
+  /// **'停止'**
+  String get aiRunProgressStop;
+
+  /// No description provided for @aiRunProgressContinue.
+  ///
+  /// In zh, this message translates to:
+  /// **'继续任务'**
+  String get aiRunProgressContinue;
+
+  /// No description provided for @aiRunProgressToolPlan.
+  ///
+  /// In zh, this message translates to:
+  /// **'生成修改计划'**
+  String get aiRunProgressToolPlan;
+
+  /// No description provided for @aiRunProgressToolMemory.
+  ///
+  /// In zh, this message translates to:
+  /// **'检索记忆'**
+  String get aiRunProgressToolMemory;
+
+  /// No description provided for @aiRunProgressToolBudget.
+  ///
+  /// In zh, this message translates to:
+  /// **'查询预算'**
+  String get aiRunProgressToolBudget;
+
+  /// No description provided for @aiRunProgressToolCategories.
+  ///
+  /// In zh, this message translates to:
+  /// **'查询分类'**
+  String get aiRunProgressToolCategories;
+
+  /// No description provided for @aiRunProgressToolAccounts.
+  ///
+  /// In zh, this message translates to:
+  /// **'查询账户余额'**
+  String get aiRunProgressToolAccounts;
+
+  /// No description provided for @aiRunProgressToolTransactions.
+  ///
+  /// In zh, this message translates to:
+  /// **'查询流水'**
+  String get aiRunProgressToolTransactions;
+
+  /// No description provided for @aiRunProgressToolCheck.
+  ///
+  /// In zh, this message translates to:
+  /// **'检查账本'**
+  String get aiRunProgressToolCheck;
+
+  /// No description provided for @aiRunProgressToolOther.
+  ///
+  /// In zh, this message translates to:
+  /// **'处理账本操作'**
+  String get aiRunProgressToolOther;
 }
 
 class _AppLocalizationsDelegate

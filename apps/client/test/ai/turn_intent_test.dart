@@ -46,6 +46,10 @@ void main() {
       for (final question in const [
         '不要修改午餐分类',
         '别删除这笔交易',
+        '别记这笔',
+        '怎么修改午餐分类',
+        '要不要改账单',
+        '把本月外卖里分类错误的改成餐饮，再查预算？',
         '预算和额度有什么区别',
         '帮我看看本月支出',
       ]) {
@@ -292,6 +296,52 @@ void main() {
 
       expect(policy.allowsAutoExecute(writeIntent, plan), isTrue);
       expect(policy.allowsAutoExecute(readIntent, plan), isFalse);
+    });
+
+    test('mixed write and read clauses keep the explicit write scope', () {
+      final intent = classifier.classify(
+        question: '把本月外卖里分类错误的改成餐饮，再告诉我餐饮预算还剩多少',
+      );
+      expect(intent.kind, TurnIntentKind.write);
+      expect(intent.hasWriteIntent, isTrue);
+
+      const transactionPlan = _FakePlan(
+        typeWireName: 'batch_update_transaction',
+        typeName: 'batchUpdateTransaction',
+        targetCount: 2,
+      );
+      const budgetPlan = _FakePlan(
+        typeWireName: 'update_budget',
+        typeName: 'updateBudget',
+      );
+      const categoryPlan = _FakePlan(
+        typeWireName: 'update_category',
+        typeName: 'updateCategory',
+      );
+
+      expect(policy.allowsAutoExecute(intent, transactionPlan), isTrue);
+      expect(policy.allowsAutoExecute(intent, budgetPlan), isFalse);
+      expect(policy.allowsAutoExecute(intent, categoryPlan), isFalse);
+    });
+
+    test('read-only budget question is not turned into a write', () {
+      final intent = classifier.classify(
+        question: '再告诉我本月餐饮预算还剩多少',
+      );
+      expect(intent.kind, TurnIntentKind.read);
+      expect(intent.hasWriteIntent, isFalse);
+    });
+
+    test('negated, hypothetical and preview mixed requests stay safe', () {
+      for (final question in const [
+        '不要修改外卖分类，只告诉我预算还剩多少',
+        '如果把外卖分类改成餐饮，预算会怎样',
+        '先生成修改外卖分类的计划，再查预算',
+      ]) {
+        final intent = classifier.classify(question: question);
+        expect(intent.kind, isNot(TurnIntentKind.write), reason: question);
+        expect(intent.hasWriteIntent, isFalse, reason: question);
+      }
     });
 
     test('rejects a plan whose entity does not match the intent text', () {

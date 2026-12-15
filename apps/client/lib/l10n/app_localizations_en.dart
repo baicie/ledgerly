@@ -3412,4 +3412,133 @@ class AppLocalizationsEn extends AppLocalizations {
       String amount, String category, String account) {
     return 'I want to edit this transaction: $date, $description, ¥$amount, category: $category, account: $account.';
   }
+
+  @override
+  String get aiChatReasoning => 'Reasoning';
+
+  @override
+  String get aiChatReasoningFast => 'Fast';
+
+  @override
+  String get aiChatReasoningBalanced => 'Balanced';
+
+  @override
+  String get aiChatReasoningDeep => 'Deep';
+
+  @override
+  String get aiChatReasoningStrict => 'Strict';
+
+  @override
+  String get aiChatReasoningFastSubtitle =>
+      'Simple lookups, single drafts, and clear small edits; no complex batch plans.';
+
+  @override
+  String get aiChatReasoningBalancedSubtitle =>
+      'Default for everyday bookkeeping; balances speed and validation.';
+
+  @override
+  String get aiChatReasoningDeepSubtitle =>
+      'Multi-filter queries, batch edits, and complex transactions; step-by-step checks.';
+
+  @override
+  String get aiChatReasoningStrictSubtitle =>
+      'Large amounts, complex entries, and cross-entity plans; adds read-only preflight.';
+
+  @override
+  String aiChatReasoningBudget(int rounds, int seconds) {
+    return '$rounds rounds · ${seconds}s timeout';
+  }
+
+  @override
+  String get aiChatPolicyWrite => 'Write';
+
+  @override
+  String get aiChatPolicyMemory => 'Memory';
+
+  @override
+  String aiChatPolicyToolBudget(int rounds) {
+    return 'Tool budget: $rounds rounds';
+  }
+
+  @override
+  String get aiChatMemoryOff => 'Off';
+
+  @override
+  String get aiChatMemoryConversation => 'This chat';
+
+  @override
+  String get aiChatMemoryBook => 'This ledger';
+
+  @override
+  String get aiChatMemoryAllBooks => 'All ledgers';
+
+  @override
+  String get aiActionPlanLocked =>
+      'The app is locked. No changes were applied.';
+
+  @override
+  String get aiActionPlanBiometricReason => 'Confirm a high-risk ledger change';
+
+  @override
+  String get aiActionPlanBiometricBlocked =>
+      'Authentication failed or is unavailable. No changes were applied.';
+
+  @override
+  String get aiRunProgressThinking => 'Working…';
+
+  @override
+  String get aiRunProgressWaiting => 'Waiting for confirmation';
+
+  @override
+  String get aiRunProgressWaitingHint =>
+      'Nothing is written until you confirm or cancel.';
+
+  @override
+  String get aiRunProgressStopping => 'Stopping…';
+
+  @override
+  String get aiRunProgressPaused => 'Task paused. You can continue.';
+
+  @override
+  String get aiRunProgressFailed => 'Run interrupted';
+
+  @override
+  String aiRunProgressTools(int used, int limit) {
+    return '$used / $limit tools';
+  }
+
+  @override
+  String aiRunProgressCompletedSteps(int count) {
+    return '$count steps completed';
+  }
+
+  @override
+  String get aiRunProgressStop => 'Stop';
+
+  @override
+  String get aiRunProgressContinue => 'Continue task';
+
+  @override
+  String get aiRunProgressToolPlan => 'Preparing a change plan';
+
+  @override
+  String get aiRunProgressToolMemory => 'Searching memory';
+
+  @override
+  String get aiRunProgressToolBudget => 'Checking budgets';
+
+  @override
+  String get aiRunProgressToolCategories => 'Checking categories';
+
+  @override
+  String get aiRunProgressToolAccounts => 'Checking account balances';
+
+  @override
+  String get aiRunProgressToolTransactions => 'Querying transactions';
+
+  @override
+  String get aiRunProgressToolCheck => 'Checking the ledger';
+
+  @override
+  String get aiRunProgressToolOther => 'Working with ledger data';
 }

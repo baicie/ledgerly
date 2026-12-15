@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../data/database.dart';
 import '../ai_models.dart';
+import '../chat/chat_models.dart';
 
 enum AiMemoryScope {
   conversation,
@@ -101,12 +102,14 @@ class AiMemory {
   bool get isActive => status == AiMemoryStatus.active;
 
   Map<String, Object?> toInjectionJson() {
-    return {
+    final projected = ChatModelProjection.publicData({
       'kind': kind.name,
       'statement': displayText,
       'confidence': confidence,
       'scope': scope.name,
-    };
+    }, maxStringLength: AiMemorySafety.maxDisplayLength);
+    if (projected is Map<String, Object?>) return projected;
+    return const {};
   }
 }
 
@@ -452,13 +455,45 @@ LIMIT ?
 
   Future<List<AiMemory>> list({
     String? bookId,
+    String? conversationId,
+    AiMemoryMode? mode,
     AiMemoryScope? scope,
     AiMemoryStatus? status,
     int limit = 100,
   }) async {
+    if (mode == AiMemoryMode.off) return const [];
     final clauses = <String>['1 = 1'];
     final variables = <Variable<Object>>[];
-    if (bookId != null) {
+    if (mode != null) {
+      switch (mode) {
+        case AiMemoryMode.off:
+          return const [];
+        case AiMemoryMode.conversation:
+          clauses.add(
+            "(scope = 'conversation' AND source_conversation_id = ?)",
+          );
+          variables.add(Variable<String>(conversationId ?? ''));
+          break;
+        case AiMemoryMode.book:
+          clauses.add(
+            "((scope = 'conversation' AND source_conversation_id = ?) OR "
+            "(scope = 'book' AND book_id = ?))",
+          );
+          variables
+            ..add(Variable<String>(conversationId ?? ''))
+            ..add(Variable<String>(bookId ?? ''));
+          break;
+        case AiMemoryMode.allBooks:
+          clauses.add(
+            "((scope = 'conversation' AND source_conversation_id = ?) OR "
+            "(scope = 'book' AND book_id = ?) OR scope = 'user')",
+          );
+          variables
+            ..add(Variable<String>(conversationId ?? ''))
+            ..add(Variable<String>(bookId ?? ''));
+          break;
+      }
+    } else if (bookId != null) {
       clauses.add(
         "(book_id = ? OR scope = 'user' OR "
         "(scope = 'conversation' AND source_conversation_id IN "

@@ -149,9 +149,14 @@ class AiSettingsController extends ChangeNotifier {
 
   Future<void> load() async {
     try {
-      _settings = await _store.read();
+      final loaded = await _store.read();
+      _settings = loaded.hasExplicitReasoningLevel
+          ? loaded
+          : loaded.copyWith(reasoningLevel: loaded.reasoningLevel);
     } catch (_) {
-      _settings = AiSettings.unset;
+      _settings = AiSettings.unset.copyWith(
+        reasoningLevel: AiReasoningLevel.defaultLevel,
+      );
     }
     if (_disposed) return;
     _loaded = true;

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../application/merchant_classifier.dart';
 import '../../application/merchant_rule_store.dart';
 import '../../data/database.dart' show Account;
@@ -9,6 +11,8 @@ import '../../domain/default_categories.dart';
 import 'package:uuid/uuid.dart';
 import '../agent/agent_memory.dart';
 import '../ai_models.dart';
+import 'action_executor.dart'
+    show AiActionPlanPreflight, AiActionPreflightResult;
 import 'action_plan.dart';
 import 'action_plan_store.dart';
 import 'chat_models.dart';
@@ -32,9 +36,17 @@ class ChatToolExecution {
 }
 
 class ChatToolException implements Exception {
-  const ChatToolException(this.message);
+  const ChatToolException(
+    this.message, {
+    this.code = 'tool_error',
+    this.nextStep,
+    this.retryable = false,
+  });
 
   final String message;
+  final String code;
+  final String? nextStep;
+  final bool retryable;
 
   @override
   String toString() => message;
@@ -69,6 +81,20 @@ class ChatToolRegistry {
   final AiMemoryStore? memoryStore;
   final AiMemoryMode memoryMode;
   final DateTime Function() _clock;
+  static final Object _memoryScopeKey = Object();
+
+  AiMemoryMode get _activeMemoryMode {
+    final scoped = Zone.current[_memoryScopeKey];
+    return scoped is AiMemoryMode ? scoped : memoryMode;
+  }
+
+  Future<T> withMemoryMode<T>(
+    AiMemoryMode mode,
+    Future<T> Function() action,
+  ) {
+    return runZoned(action, zoneValues: {_memoryScopeKey: mode});
+  }
+
   final Map<String, _CandidateCacheEntry> _candidateCache = {};
 
   static const supportedTools = {
@@ -129,6 +155,73 @@ class ChatToolRegistry {
     entry.userSelected = true;
   }
 
+  Future<void>? _initialization;
+  bool _initialized = false;
+
+  /// Runs the same read-only validation as [AiActionExecutor] so a prepared
+  /// plan is checked before any confirmation card is published.
+  Future<AiActionPreflightResult> preflightActionPlan(
+    AiActionPlan plan, {
+    String? conversationId,
+  }) async {
+    final store = planStore;
+    if (store == null) {
+      return AiActionPreflightResult.failed(
+        code: 'preflight_unavailable',
+        publicReason: '修改计划存储尚未配置，无法完成只读预检。',
+      );
+    }
+    return AiActionPlanPreflight(
+      ledgerRepository: _ledger,
+      planStore: store,
+      bookId: bookId,
+      budgetRepository: _budgets,
+      recurringRepository: _recurring,
+      merchantRuleStore: merchantRuleStore,
+      attachmentRepository: attachmentRepository,
+      localBudgetWritesEnabled: budgetWritesEnabled,
+      clock: _clock,
+    ).check(plan, conversationId: conversationId);
+  }
+
+  /// Invalidates a rejected plan with a revision CAS. Applied or executing
+  /// plans owned by another executor are never overwritten.
+  Future<bool> invalidateActionPlan(
+    AiActionPlan plan, {
+    required String message,
+    bool stale = false,
+  }) {
+    final store = planStore;
+    if (store == null) return Future<bool>.value(false);
+    return store.markPreflightFailed(
+      plan.id,
+      bookId: bookId,
+      expectedRevision: plan.revision,
+      message: message,
+      stale: stale,
+    );
+  }
+
+  /// Runs the local ledger initialization once, serially, before any tool batch
+  /// (including parallel read-only batches) is dispatched.
+  Future<void> ensureInitialized() {
+    final existing = _initialization;
+    if (existing != null) return existing;
+    final future = _seedOnce();
+    _initialization = future;
+    return future;
+  }
+
+  Future<void> _seedOnce() async {
+    try {
+      await _ledger.seedIfEmpty();
+      _initialized = true;
+    } catch (_) {
+      _initialization = null;
+      rethrow;
+    }
+  }
+
   Future<ChatToolExecution> execute(
     String tool,
     Map<String, dynamic> arguments, {
@@ -139,7 +232,7 @@ class ChatToolRegistry {
     if (!supportedTools.contains(tool)) {
       throw ChatToolException('不支持的工具：$tool');
     }
-    await _ledger.seedIfEmpty();
+    if (!_initialized) await ensureInitialized();
     switch (tool) {
       case 'get_period_summary':
         return _periodSummary(arguments);
@@ -250,7 +343,7 @@ class ChatToolRegistry {
           activateLowRisk: activateLowRiskMemory,
         );
       case 'memory_list':
-        return _memoryList(arguments);
+        return _memoryList(arguments, conversationId);
     }
     throw ChatToolException('不支持的工具：$tool');
   }
@@ -263,22 +356,23 @@ class ChatToolRegistry {
     if (store == null) {
       throw const ChatToolException('当前对话没有启用记忆存储。');
     }
-    if (conversationId == null || conversationId.isEmpty) {
-      throw const ChatToolException('记忆查询缺少当前会话。');
-    }
-    if (memoryMode == AiMemoryMode.off) {
+    if (_activeMemoryMode == AiMemoryMode.off) {
       return _memoryObservation(
         tool: 'memory_search',
         result: {
           'status': 'disabled',
+          'count': 0,
           'memory': const [],
         },
       );
     }
+    if (conversationId == null || conversationId.isEmpty) {
+      throw const ChatToolException('记忆查询缺少当前会话。');
+    }
     final memories = await store.search(
       bookId: bookId,
       conversationId: conversationId,
-      mode: memoryMode,
+      mode: _activeMemoryMode,
       limit: _intArg(arguments['limit']) ?? 20,
     );
     return _memoryObservation(
@@ -302,11 +396,11 @@ class ChatToolRegistry {
     if (store == null) {
       throw const ChatToolException('当前对话没有启用记忆存储。');
     }
+    if (_activeMemoryMode == AiMemoryMode.off) {
+      throw const ChatToolException('记忆已关闭，不能保存长期偏好。');
+    }
     if (conversationId == null || conversationId.isEmpty) {
       throw const ChatToolException('记忆缺少当前会话。');
-    }
-    if (memoryMode == AiMemoryMode.off) {
-      throw const ChatToolException('记忆已关闭，不能保存长期偏好。');
     }
     final kind = AiMemoryKind.tryParse(_stringArg(arguments['kind']));
     final key = _stringArg(arguments['key']);
@@ -367,46 +461,65 @@ class ChatToolRegistry {
 
   Future<ChatToolExecution> _memoryList(
     Map<String, dynamic> arguments,
+    String? conversationId,
   ) async {
     final store = memoryStore;
     if (store == null) {
       throw const ChatToolException('当前对话没有启用记忆存储。');
+    }
+    if (_activeMemoryMode == AiMemoryMode.off) {
+      return _memoryObservation(
+        tool: 'memory_list',
+        result: {
+          'status': 'disabled',
+          'count': 0,
+          'memory': const [],
+        },
+      );
+    }
+    if (conversationId == null || conversationId.isEmpty) {
+      throw const ChatToolException('记忆列表缺少当前会话。');
     }
     final status = arguments['status'] == null
         ? null
         : AiMemoryStatus.tryParse(_stringArg(arguments['status']));
     final memories = await store.list(
       bookId: bookId,
+      conversationId: conversationId,
+      mode: _activeMemoryMode,
       status: status,
       limit: _intArg(arguments['limit']) ?? 100,
     );
+    final rows = <Map<String, Object?>>[];
+    for (final memory in memories.take(50)) {
+      final projected = ChatModelProjection.publicData({
+        'kind': memory.kind.name,
+        'statement': memory.displayText,
+        'scope': memory.scope.name,
+        'status': memory.status.name,
+        'confidence': memory.confidence,
+      });
+      if (projected is Map<String, Object?>) rows.add(projected);
+    }
     return _memoryObservation(
       tool: 'memory_list',
       result: {
+        'status': 'ok',
         'count': memories.length,
-        'memory': [
-          for (final memory in memories.take(50))
-            {
-              'kind': memory.kind.name,
-              'statement': memory.displayText,
-              'scope': memory.scope.name,
-              'status': memory.status.name,
-              'confidence': memory.confidence,
-            },
-        ],
+        'memory': rows,
       },
     );
   }
 
   AiMemoryScope _resolveMemoryScope(AiMemoryScope? requested) {
     final scope = requested ??
-        switch (memoryMode) {
+        switch (_activeMemoryMode) {
           AiMemoryMode.off => AiMemoryScope.conversation,
           AiMemoryMode.conversation => AiMemoryScope.conversation,
           AiMemoryMode.book => AiMemoryScope.book,
           AiMemoryMode.allBooks => AiMemoryScope.user,
         };
-    final allowed = switch (memoryMode) {
+    final allowed = switch (_activeMemoryMode) {
       AiMemoryMode.off => const <AiMemoryScope>{},
       AiMemoryMode.conversation => const {AiMemoryScope.conversation},
       AiMemoryMode.book => const {

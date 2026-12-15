@@ -1,5 +1,7 @@
 import '../l10n/l10n.dart';
+import 'agent/agent_loop.dart' show RunStopSignal;
 import 'agent/reasoning_level.dart';
+import 'chat/tool_protocol.dart';
 
 enum InsightKind { daily, monthly }
 
@@ -457,6 +459,11 @@ class AiChatRequest {
     this.sessionId,
     this.reasoningLevel,
     this.timeout,
+    this.protocolSession,
+    this.streaming = false,
+    this.maxRequestBytes,
+    this.stopSignal,
+    this.onAnswerDelta,
   });
 
   final AiSettings settings;
@@ -465,6 +472,23 @@ class AiChatRequest {
   final String? sessionId;
   final AiReasoningLevel? reasoningLevel;
   final Duration? timeout;
+
+  /// Optional single-turn native tool protocol session. Insight requests and
+  /// connection tests leave this null and never send tool definitions.
+  final ToolProtocolSession? protocolSession;
+
+  /// Requests a transport-level stream when the session still allows it.
+  final bool streaming;
+
+  /// Hard cap for the final serialized request body in UTF-8 bytes.
+  final int? maxRequestBytes;
+
+  /// Cancels the in-flight request when the run is stopped.
+  final RunStopSignal? stopSignal;
+
+  /// Receives final-text deltas. Tool-capable stages are buffered by the
+  /// transport and never invoke this callback.
+  final void Function(String delta)? onAnswerDelta;
 }
 
 class AiChatResult {
@@ -472,11 +496,20 @@ class AiChatResult {
     required this.text,
     this.promptTokens,
     this.completionTokens,
+    this.toolCalls = const [],
+    this.requestBytes,
   });
 
   final String text;
   final int? promptTokens;
   final int? completionTokens;
+  final List<ToolCall> toolCalls;
+
+  /// Total serialized request bytes used by this completion, including any
+  /// internal capability-fallback retry.
+  final int? requestBytes;
+
+  bool get hasToolCalls => toolCalls.isNotEmpty;
 }
 
 class AiInsightContent {

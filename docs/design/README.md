@@ -18,6 +18,7 @@
 | [ai-ledger-modification.md](./ai-ledger-modification.md) | AI 修改账本数据（计划、确认、并发校验与同步） |
 | [ai-agent-autonomy-and-write-tools.md](./ai-agent-autonomy-and-write-tools.md) | AI 代理自主执行、预算/分类/账户与新建交易工具 |
 | [ai-ledger-agent-complete.md](./ai-ledger-agent-complete.md) | 完整记账 Agent、思考等级、记忆、权限和全量数据操作 |
+| [ai-ledger-agent-harness.md](./ai-ledger-agent-harness.md) | 记账 Agent 执行循环、工具协议、任务恢复与本地验收记录 |
 | [client-i18n.md](./client-i18n.md) | 客户端国际化（默认中文） |
 | [local-daily-tools.md](./local-daily-tools.md) | 搜索、应用锁、本地预算/周期/导入/附件 |
 | [daily-tools-0.0.16.md](./daily-tools-0.0.16.md) | 导入/周期/预算/附件打磨、生物识别、minSdk 24 |

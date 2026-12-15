@@ -2109,5 +2109,65 @@
       "category": {"type": "String"},
       "account": {"type": "String"}
     }
-  }
+  },
+  "aiChatReasoning": "Reasoning",
+  "aiChatReasoningFast": "Fast",
+  "aiChatReasoningBalanced": "Balanced",
+  "aiChatReasoningDeep": "Deep",
+  "aiChatReasoningStrict": "Strict",
+  "aiChatReasoningFastSubtitle": "Simple lookups, single drafts, and clear small edits; no complex batch plans.",
+  "aiChatReasoningBalancedSubtitle": "Default for everyday bookkeeping; balances speed and validation.",
+  "aiChatReasoningDeepSubtitle": "Multi-filter queries, batch edits, and complex transactions; step-by-step checks.",
+  "aiChatReasoningStrictSubtitle": "Large amounts, complex entries, and cross-entity plans; adds read-only preflight.",
+  "aiChatReasoningBudget": "{rounds} rounds · {seconds}s timeout",
+  "@aiChatReasoningBudget": {
+    "placeholders": {
+      "rounds": {"type": "int"},
+      "seconds": {"type": "int"}
+    }
+  },
+  "aiChatPolicyWrite": "Write",
+  "aiChatPolicyMemory": "Memory",
+  "aiChatPolicyToolBudget": "Tool budget: {rounds} rounds",
+  "@aiChatPolicyToolBudget": {
+    "placeholders": {
+      "rounds": {"type": "int"}
+    }
+  },
+  "aiChatMemoryOff": "Off",
+  "aiChatMemoryConversation": "This chat",
+  "aiChatMemoryBook": "This ledger",
+  "aiChatMemoryAllBooks": "All ledgers",
+  "aiActionPlanLocked": "The app is locked. No changes were applied.",
+  "aiActionPlanBiometricReason": "Confirm a high-risk ledger change",
+  "aiActionPlanBiometricBlocked": "Authentication failed or is unavailable. No changes were applied.",
+  "aiRunProgressThinking": "Working…",
+  "aiRunProgressWaiting": "Waiting for confirmation",
+  "aiRunProgressWaitingHint": "Nothing is written until you confirm or cancel.",
+  "aiRunProgressStopping": "Stopping…",
+  "aiRunProgressPaused": "Task paused. You can continue.",
+  "aiRunProgressFailed": "Run interrupted",
+  "aiRunProgressTools": "{used} / {limit} tools",
+  "@aiRunProgressTools": {
+    "placeholders": {
+      "used": {"type": "int"},
+      "limit": {"type": "int"}
+    }
+  },
+  "aiRunProgressCompletedSteps": "{count} steps completed",
+  "@aiRunProgressCompletedSteps": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "aiRunProgressStop": "Stop",
+  "aiRunProgressContinue": "Continue task",
+  "aiRunProgressToolPlan": "Preparing a change plan",
+  "aiRunProgressToolMemory": "Searching memory",
+  "aiRunProgressToolBudget": "Checking budgets",
+  "aiRunProgressToolCategories": "Checking categories",
+  "aiRunProgressToolAccounts": "Checking account balances",
+  "aiRunProgressToolTransactions": "Querying transactions",
+  "aiRunProgressToolCheck": "Checking the ledger",
+  "aiRunProgressToolOther": "Working with ledger data"
 }

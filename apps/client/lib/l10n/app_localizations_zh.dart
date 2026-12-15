@@ -3248,4 +3248,126 @@ class AppLocalizationsZh extends AppLocalizations {
       String amount, String category, String account) {
     return '我想修改这笔交易：$date，$description，¥$amount，分类：$category，账户：$account。';
   }
+
+  @override
+  String get aiChatReasoning => '思考';
+
+  @override
+  String get aiChatReasoningFast => '快速';
+
+  @override
+  String get aiChatReasoningBalanced => '标准';
+
+  @override
+  String get aiChatReasoningDeep => '深入';
+
+  @override
+  String get aiChatReasoningStrict => '严谨';
+
+  @override
+  String get aiChatReasoningFastSubtitle => '简单查询、单笔草稿和明确的小修改，禁止复杂批量计划。';
+
+  @override
+  String get aiChatReasoningBalancedSubtitle => '日常记账的默认档位，兼顾速度和校验。';
+
+  @override
+  String get aiChatReasoningDeepSubtitle => '多条件查询、批量修改和复杂交易，可分步核对。';
+
+  @override
+  String get aiChatReasoningStrictSubtitle => '高金额、复杂分录和跨实体计划，增加只读预检。';
+
+  @override
+  String aiChatReasoningBudget(int rounds, int seconds) {
+    return '$rounds 轮 · $seconds 秒超时';
+  }
+
+  @override
+  String get aiChatPolicyWrite => '写入';
+
+  @override
+  String get aiChatPolicyMemory => '记忆';
+
+  @override
+  String aiChatPolicyToolBudget(int rounds) {
+    return '工具预算：$rounds 轮';
+  }
+
+  @override
+  String get aiChatMemoryOff => '关闭';
+
+  @override
+  String get aiChatMemoryConversation => '当前对话';
+
+  @override
+  String get aiChatMemoryBook => '当前账本';
+
+  @override
+  String get aiChatMemoryAllBooks => '所有账本';
+
+  @override
+  String get aiActionPlanLocked => '应用已锁定，未执行修改。';
+
+  @override
+  String get aiActionPlanBiometricReason => '确认高风险账本修改';
+
+  @override
+  String get aiActionPlanBiometricBlocked => '身份验证未通过或不可用，未执行修改。';
+
+  @override
+  String get aiRunProgressThinking => '正在执行…';
+
+  @override
+  String get aiRunProgressWaiting => '等待确认';
+
+  @override
+  String get aiRunProgressWaitingHint => '确认或取消前不会写入账本。';
+
+  @override
+  String get aiRunProgressStopping => '正在停止…';
+
+  @override
+  String get aiRunProgressPaused => '任务已暂停，可继续任务';
+
+  @override
+  String get aiRunProgressFailed => '执行未完成';
+
+  @override
+  String aiRunProgressTools(int used, int limit) {
+    return '工具 $used / $limit';
+  }
+
+  @override
+  String aiRunProgressCompletedSteps(int count) {
+    return '已完成 $count 步';
+  }
+
+  @override
+  String get aiRunProgressStop => '停止';
+
+  @override
+  String get aiRunProgressContinue => '继续任务';
+
+  @override
+  String get aiRunProgressToolPlan => '生成修改计划';
+
+  @override
+  String get aiRunProgressToolMemory => '检索记忆';
+
+  @override
+  String get aiRunProgressToolBudget => '查询预算';
+
+  @override
+  String get aiRunProgressToolCategories => '查询分类';
+
+  @override
+  String get aiRunProgressToolAccounts => '查询账户余额';
+
+  @override
+  String get aiRunProgressToolTransactions => '查询流水';
+
+  @override
+  String get aiRunProgressToolCheck => '检查账本';
+
+  @override
+  String get aiRunProgressToolOther => '处理账本操作';
 }

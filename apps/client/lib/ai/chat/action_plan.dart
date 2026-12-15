@@ -1,6 +1,7 @@
 import '../../data/ledger_repository.dart';
 import 'chat_models.dart';
-import 'turn_intent.dart' show AiActionPlanPolicyView, AiRiskLevel;
+import 'turn_intent.dart'
+    show AiActionPlanPolicyView, AiActionPlanSafetyAmountView, AiRiskLevel;
 
 enum AiActionType {
   updateTransaction,
@@ -650,7 +651,8 @@ class AiDataOperation {
   }
 }
 
-class AiActionPlan implements AiActionPlanPolicyView {
+class AiActionPlan
+    implements AiActionPlanPolicyView, AiActionPlanSafetyAmountView {
   const AiActionPlan({
     required this.id,
     required this.bookId,
@@ -734,6 +736,43 @@ class AiActionPlan implements AiActionPlanPolicyView {
     return total.toInt();
   }
 
+  /// Safety amount covering both sides of every monetary change.
+  ///
+  /// A 12000-yuan transaction changed to 42 yuan must still be treated as a
+  /// 12000-yuan operation by autonomous limits and biometric checks.
+  @override
+  int get safetyAmountMinor {
+    var total = BigInt.zero;
+    for (final operation in operations) {
+      final rawAfter = operation.patch.amountMinor;
+      if (!rawAfter.isPresent || rawAfter.value == null) continue;
+      final before = operation.before.amountMinor.abs();
+      final after = rawAfter.value!.abs();
+      total += before > after ? before : after;
+    }
+    for (final operation in dataOperations) {
+      final before = BigInt.tryParse(
+        operation.before['amount_minor']?.toString() ?? '',
+      );
+      final after = BigInt.tryParse(
+        operation.after['amount_minor']?.toString() ?? '',
+      );
+      if (before != null && after != null) {
+        final left = before.abs();
+        final right = after.abs();
+        total += left > right ? left : right;
+      } else if (before != null) {
+        total += before.abs();
+      } else if (after != null) {
+        total += after.abs();
+      }
+    }
+    if (total > BigInt.from(0x1fffffffffffff)) {
+      return 0x1fffffffffffff;
+    }
+    return total.toInt();
+  }
+
   bool get canConfirm =>
       status == AiActionPlanStatus.awaitingConfirmation &&
       expiresAt.isAfter(DateTime.now().toUtc());
@@ -770,35 +809,53 @@ class AiActionPlan implements AiActionPlanPolicyView {
   }
 
   Map<String, Object?> toModelJson() {
+    final publicChanges = <Map<String, Object?>>[];
+    for (final operation in operations) {
+      for (final change in operation.changes) {
+        if (_isPrivateModelField(change.field.name)) continue;
+        publicChanges.add({
+          'field': change.field.name,
+          'before': ChatModelProjection.redactText(
+            change.before,
+            maxLength: 80,
+          ),
+          'after': ChatModelProjection.redactText(
+            change.after,
+            maxLength: 80,
+          ),
+        });
+      }
+    }
+    for (final operation in dataOperations) {
+      for (final change in operation.changes) {
+        if (_isPrivateModelField(change.field)) continue;
+        publicChanges.add({
+          'entity': operation.entity.name,
+          'mutation': operation.mutation.name,
+          'field': change.field,
+          'before': ChatModelProjection.redactText(
+            change.before,
+            maxLength: 80,
+          ),
+          'after': ChatModelProjection.redactText(
+            change.after,
+            maxLength: 80,
+          ),
+        });
+      }
+    }
     return {
       'status': 'action_plan_ready',
       'confirmation_owner': 'client',
       'next_step': 'render_action_plan_card',
       'do_not_reconfirm': true,
       'action_type': type.wireName,
-      'summary': _truncateText(summary, 160),
+      'summary': ChatModelProjection.redactText(summary, maxLength: 160),
       'target_count': targetCount,
       'risk': risk.name,
       'undoable': undoable,
       'expires_at': expiresAt.toUtc().toIso8601String(),
-      'changes': [
-        for (final operation in operations)
-          for (final change in operation.changes)
-            {
-              'field': change.field.name,
-              'before': _truncateText(change.before, 80),
-              'after': _truncateText(change.after, 80),
-            },
-        for (final operation in dataOperations)
-          for (final change in operation.changes)
-            {
-              'entity': operation.entity.name,
-              'mutation': operation.mutation.name,
-              'field': change.field,
-              'before': _truncateText(change.before, 80),
-              'after': _truncateText(change.after, 80),
-            },
-      ],
+      'changes': publicChanges,
     };
   }
 
@@ -927,9 +984,19 @@ Map<String, dynamic>? _asMap(Object? raw) {
   return null;
 }
 
-String _truncateText(String value, int maxLength) {
-  if (value.length <= maxLength) return value;
-  return '${value.substring(0, maxLength)}…';
+bool _isPrivateModelField(String key) {
+  final lower = key.trim().toLowerCase();
+  if (lower == 'id' || lower.endsWith('_id') || lower.endsWith('ids')) {
+    return true;
+  }
+  return const {
+    'token',
+    'secret',
+    'password',
+    'path',
+    'file_path',
+    'transaction_id',
+  }.any(lower.contains);
 }
 
 bool _isDisplayedDataField(String key) {

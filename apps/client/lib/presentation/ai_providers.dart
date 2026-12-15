@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/legacy.dart';
 import '../ai/ai_models.dart';
 import '../ai/ai_settings_store.dart';
 import '../ai/agent/agent_memory.dart';
+import '../ai/agent/agent_policy.dart';
 import '../ai/agent/agent_run.dart';
 import '../ai/chat_client.dart';
 import '../ai/chat/action_executor.dart';
@@ -76,7 +77,11 @@ final chatToolRegistryProvider = Provider<ChatToolRegistry>((ref) {
     attachmentRepository: ref.watch(localAttachmentRepositoryProvider),
     budgetWritesEnabled: ref.watch(apiEndpointProvider) == null,
     memoryStore: ref.watch(aiMemoryStoreProvider),
-    memoryMode: ref.watch(aiSettingsControllerProvider).settings.memoryMode,
+    memoryMode: ref.watch(
+      aiSettingsControllerProvider.select(
+        (controller) => controller.settings.memoryMode,
+      ),
+    ),
   );
 });
 
@@ -88,15 +93,35 @@ final chatServiceProvider = Provider<ChatService>((ref) {
     memoryStore: ref.watch(aiMemoryStoreProvider),
     runStore: ref.watch(aiAgentRunStoreProvider),
     auditStore: ref.watch(aiAuditStoreProvider),
+    latestSettings: () => ref.read(aiSettingsControllerProvider).settings,
+    isAppLocked: () => ref.read(appLockControllerProvider).locked,
+    currentBookId: () => ref.read(selectedBookIdProvider),
     autoExecutePlan: (plan) async {
-      if (!ref.read(aiSettingsControllerProvider).settings.isAutonomous) {
-        throw const AiActionException(
-          '自主模式已关闭，本轮没有写入账本。请在计划卡片中确认。',
-        );
+      String? blocked() {
+        final settings = ref.read(aiSettingsControllerProvider).settings;
+        if (!settings.isAutonomous) {
+          return '自主模式已关闭，本轮没有写入账本。请在计划卡片中确认。';
+        }
+        if (ref.read(appLockControllerProvider).locked) {
+          return '应用已锁定，本轮没有写入账本。请解锁后在计划卡片确认。';
+        }
+        if (ref.read(selectedBookIdProvider) != plan.bookId) {
+          return '账本已切换，本轮没有写入账本。请在当前账本重新发起。';
+        }
+        final limits = policyLimitsFromSettings(settings.policy);
+        return ActionPolicy(
+          autonomous: true,
+          policy: limits,
+          maxAutonomousTargetCount: settings.policy.safeMaxTargets,
+        ).autonomousPermissionRejection(_ProviderPlanView(plan));
       }
+
+      final reason = blocked();
+      if (reason != null) throw AiActionException(reason);
       await ref.read(aiActionExecutorProvider).confirm(
             plan.id,
             autonomous: true,
+            autonomousGuard: (current) async => blocked(),
           );
       _invalidateAutonomousWrites(ref);
       final latest = await ref.read(aiActionPlanStoreProvider).get(
@@ -117,6 +142,7 @@ final chatControllerProvider = ChangeNotifierProvider<ChatController>((ref) {
   return ChatController(
     chatRepository: ref.watch(chatRepositoryProvider),
     chatService: ref.watch(chatServiceProvider),
+    runStore: ref.watch(aiAgentRunStoreProvider),
     bookId: ref.watch(selectedBookIdProvider),
   );
 });
@@ -261,4 +287,25 @@ Future<void> regenerateAiInsight(
   } finally {
     notifier.update((keys) => {...keys}..remove(period.key));
   }
+}
+
+class _ProviderPlanView implements AiActionPlanLike, AiActionPlanPolicyView {
+  const _ProviderPlanView(this.plan);
+
+  final AiActionPlan plan;
+
+  @override
+  String get typeWireName => plan.type.wireName;
+
+  @override
+  String get typeName => plan.type.name;
+
+  @override
+  int get targetCount => plan.targetCount;
+
+  @override
+  bool get isDestructive => plan.type.isDestructive;
+
+  @override
+  int get amountMinor => plan.safetyAmountMinor;
 }

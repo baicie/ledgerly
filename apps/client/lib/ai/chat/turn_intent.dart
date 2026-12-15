@@ -126,6 +126,21 @@ abstract interface class AiActionPlanPolicyView {
   int get amountMinor;
 }
 
+/// Optional complexity details used by fast-mode safety limits.
+///
+/// Implementations that cannot expose these details still get the target-count
+/// and plan-type checks.
+abstract interface class AiActionPlanComplexityView {
+  Set<String> get entityNames;
+
+  Set<String> get transactionKinds;
+}
+
+/// Optional view exposing the maximum value affected by a plan.
+abstract interface class AiActionPlanSafetyAmountView {
+  int get safetyAmountMinor;
+}
+
 enum AiRiskLevel {
   low,
   medium,
@@ -380,6 +395,12 @@ class TurnIntentClassifier {
     caseSensitive: false,
   );
 
+  static final RegExp _masterDataWritePattern = RegExp(
+    r'(修改|更改|更新|调整|设置|新增|添加|创建|新建|建立|编辑|删除|删掉|'
+    r'移除|去掉|重命名|改名|合并|清空).{0,12}'
+    r'(分类|种类|账户|账号|预算|额度|商户|规则|周期)',
+  );
+
   static final RegExp _destructivePattern = RegExp(
     r'(?:删除|删掉|删了|移除|去掉|清空|清除|delete|remove|clear|erase)'
     r'.{0,16}(?:交易|流水|支出|收入|账目|预算|额度|分类|种类|账户|账号|'
@@ -491,12 +512,22 @@ class TurnIntentClassifier {
       );
     }
 
-    if (_isReadOnlyQuestionOrAnalysis(lower)) {
+    final writeClauses = _writeClauses(lower);
+    final trailingQuestion =
+        RegExp(r'[?？]\s*$|(?:吗|呢|么)\s*[。.!！]*\s*$').hasMatch(lower);
+    final wholeNegated =
+        _containsAny(lower, _negationMarkers) || _hasBareNegation(lower);
+    final mixedWriteThenRead = !wholeNegated &&
+        !trailingQuestion &&
+        _isWriteThenRead(lower, writeClauses);
+    final destructive =
+        _hasDestructiveIntent(lower) && !wholeNegated && !trailingQuestion;
+    // Only an explicit write clause followed by an independent read clause may
+    // keep write intent; questions, negations and analysis stay read-only.
+    if (_isReadOnlyQuestionOrAnalysis(lower) && !mixedWriteThenRead) {
       return TurnIntent(kind: TurnIntentKind.read, effectiveText: text);
     }
 
-    final destructive = _hasDestructiveIntent(lower);
-    final write = _hasWriteIntent(lower, compact);
     if (destructive) {
       return TurnIntent(
         kind: TurnIntentKind.destructive,
@@ -505,7 +536,7 @@ class TurnIntentClassifier {
         hasDestructiveIntent: true,
       );
     }
-    if (write) {
+    if (writeClauses.isNotEmpty) {
       return TurnIntent(
         kind: TurnIntentKind.write,
         effectiveText: text,
@@ -564,28 +595,39 @@ class TurnIntentClassifier {
   }
 
   bool _isMemoryForget(String lower) {
-    return _containsAny(lower, const [
+    if (_containsAny(lower, const [
       '忘掉',
       '忘记',
-      '不要再记',
-      '别记',
-      '不要记住',
       '删除记忆',
       '清除记忆',
       'forgetthis',
       'forgetthat',
       'forgetmypreference',
+    ])) {
+      return true;
+    }
+    const memoryContext = [
+      '记忆',
+      '偏好',
+      '习惯',
+      '默认',
+      '以后',
+      '规则',
+      '信息',
+      '设置',
+    ];
+    if (!_containsAny(lower, memoryContext)) return false;
+    return _containsAny(lower, const [
+      '不要再记',
+      '别记',
+      '不要记住',
     ]);
   }
 
   bool _isReadOnlyQuestionOrAnalysis(String lower) {
     if (_containsAny(lower, _questionOrAnalysisMarkers)) return true;
     if (_containsAny(lower, _negationMarkers)) return true;
-    if (RegExp(r'(?:^|[\s，。；,;])别(?:保存|执行|写入|修改|改|删|删除|'
-            r'添加|记录|动|操作)')
-        .hasMatch(lower)) {
-      return true;
-    }
+    if (_hasBareNegation(lower)) return true;
     if (RegExp(r'[?？]\s*$').hasMatch(lower)) return true;
     return RegExp(r'(?:吗|呢|么)\s*[。.!！]?\s*$').hasMatch(lower);
   }
@@ -597,6 +639,56 @@ class TurnIntentClassifier {
     return _destructivePattern.hasMatch(lower) ||
         _bareDestructivePattern.hasMatch(_compact(lower)) ||
         _demonstrativeDestructivePattern.hasMatch(lower);
+  }
+
+  bool _hasBareNegation(String lower) {
+    return RegExp(r'(?:^|[\s，。；,;])别(?:保存|执行|写入|修改|改|删|删除|'
+            r'添加|记录|记|动|操作)')
+        .hasMatch(lower);
+  }
+
+  List<String> _rawClauses(String lower) {
+    return [
+      for (final clause in lower.split(RegExp(
+        r'[，,。;；!！?？\n]+|(?:然后|接着|并且|同时|另外|最后)',
+      )))
+        if (clause.trim().isNotEmpty) clause.trim(),
+    ];
+  }
+
+  bool _isWriteThenRead(String lower, List<String> writeClauses) {
+    if (writeClauses.isEmpty) return false;
+    final clauses = _rawClauses(lower);
+    if (clauses.length < 2) return false;
+    var writeSeen = false;
+    for (final clause in clauses) {
+      if (writeClauses.contains(clause)) {
+        writeSeen = true;
+        continue;
+      }
+      if (writeSeen && _isAffirmativeQueryClause(clause)) return true;
+    }
+    return false;
+  }
+
+  bool _isAffirmativeQueryClause(String clause) {
+    if (_containsAny(clause, _negationMarkers)) return false;
+    if (_hasBareNegation(clause)) return false;
+    return _containsAny(clause, _questionOrAnalysisMarkers);
+  }
+
+  List<String> _writeClauses(String lower) {
+    final clauses = <String>[];
+    for (final text in _rawClauses(lower)) {
+      if (_containsAny(text, _negationMarkers)) continue;
+      if (_hasBareNegation(text)) continue;
+      if (_containsAny(text, _hypotheticalMarkers)) continue;
+      if (_isPreviewRequest(text, _compact(text))) continue;
+      if (_isReadOnlyQuestionOrAnalysis(text)) continue;
+      if (!_hasWriteIntent(text, _compact(text))) continue;
+      clauses.add(text);
+    }
+    return clauses;
   }
 
   bool _hasWriteIntent(String lower, String compact) {
@@ -626,6 +718,51 @@ class TurnIntentClassifier {
   }
 }
 
+/// Returns a public reason when fast reasoning would have to accept a plan
+/// that is too broad for its small, single-target safety envelope.
+String? fastReasoningPlanRejection(
+  AiActionPlanLike plan, {
+  required bool allowsComplexBatch,
+}) {
+  if (allowsComplexBatch) return null;
+  final type = '${plan.typeWireName} ${plan.typeName}'.toLowerCase();
+  if (plan.targetCount > 1 || type.contains('batch')) {
+    return '快速档不支持多目标批量修改。请缩小到单笔交易，或切换到标准及以上档位。';
+  }
+  if (type.contains('merge') || type.contains('cross_entity')) {
+    return '快速档不支持跨实体合并。请切换到标准及以上档位后重试。';
+  }
+  final complexity = plan is AiActionPlanComplexityView
+      ? plan as AiActionPlanComplexityView
+      : null;
+  if (complexity != null) {
+    if (complexity.entityNames.length > 1) {
+      return '快速档不支持跨实体批量计划。请缩小范围或切换档位。';
+    }
+    if (complexity.transactionKinds.any(
+      const {'adjustment', 'split_expense', 'refund'}.contains,
+    )) {
+      return '快速档不支持拆分、退款或调整分录。请切换到标准及以上档位。';
+    }
+  }
+  return null;
+}
+
+/// Whether a confirmation card must verify the user's identity before calling
+/// the executor. Destructive plans always use the normal card confirmation;
+/// configured value thresholds additionally require biometric verification.
+bool planRequiresBiometricConfirmation(
+  AiActionPlanPolicyView plan,
+  AiPolicyLimits limits,
+) {
+  final threshold = limits.requireBiometricAboveMinor;
+  if (threshold <= 0) return false;
+  final amount = plan is AiActionPlanSafetyAmountView
+      ? (plan as AiActionPlanSafetyAmountView).safetyAmountMinor
+      : plan.amountMinor;
+  return amount > threshold;
+}
+
 /// Decides whether an action plan may be executed without another confirmation.
 class ActionPolicy {
   const ActionPolicy({
@@ -646,11 +783,45 @@ class ActionPolicy {
     return decide(intent, plan).autoExecute;
   }
 
+  /// Rechecks permissions at dispatch time without re-evaluating intent text.
+  String? autonomousPermissionRejection(AiActionPlanLike plan) {
+    if (!autonomous) return '自主模式已关闭，本轮没有写入账本。请在计划卡片中确认。';
+    if (plan.isDestructive || _requiresManualConfirmation(plan)) {
+      return '删除或覆盖操作必须由用户确认。';
+    }
+    if (plan.targetCount <= 0) return '计划没有可执行目标。';
+    final targetLimit =
+        policy.maxTargets > 0 ? policy.maxTargets : maxAutonomousTargetCount;
+    if (plan.targetCount > targetLimit) {
+      return '目标数量超过自主执行上限（$targetLimit）。';
+    }
+    if (plansThisTurn >= policy.maxPlansPerTurn) {
+      return '本轮自主执行计划数已达上限。';
+    }
+    if (!_isAutonomousTypeAllowed(plan)) return '该实体类型未开启自主更新。';
+    final amount = plan is AiActionPlanSafetyAmountView
+        ? (plan as AiActionPlanSafetyAmountView).safetyAmountMinor
+        : plan is AiActionPlanPolicyView
+            ? (plan as AiActionPlanPolicyView).amountMinor
+            : 0;
+    if (amount > 0 && amount > policy.maxAmountMinor) {
+      return '金额超过自主执行上限。';
+    }
+    if (amount > 0 && amount > policy.requireBiometricAboveMinor) {
+      return '金额超过自主执行上限，需要确认或生物识别。';
+    }
+    if (_riskForPlan(plan) == AiRiskLevel.critical) {
+      return '高风险操作始终需要确认。';
+    }
+    return null;
+  }
+
   AiPolicyDecision decide(TurnIntent intent, AiActionPlanLike plan) {
     final risk = _riskForPlan(plan);
     final destructive = intent.hasDestructiveIntent ||
         plan.isDestructive ||
-        _isDestructivePlan(plan);
+        _isDestructivePlan(plan) ||
+        _requiresManualConfirmation(plan);
     final effectiveRisk = destructive ? AiRiskLevel.critical : risk;
     if (!autonomous) {
       return AiPolicyDecision(
@@ -686,15 +857,17 @@ class ActionPolicy {
     if (plansThisTurn >= policy.maxPlansPerTurn) {
       return _reject('本轮自主执行计划数已达上限。', effectiveRisk);
     }
-    if (!_matchesPlanEntity(intent.effectiveText, plan)) {
-      return _reject('修改目标与用户请求不一致。', effectiveRisk);
-    }
     if (!_isAutonomousTypeAllowed(plan)) {
       return _reject('该实体类型未开启自主更新。', effectiveRisk);
     }
-    final amount = plan is AiActionPlanPolicyView
-        ? (plan as AiActionPlanPolicyView).amountMinor
-        : 0;
+    if (!_matchesPlanEntity(intent.effectiveText, plan)) {
+      return _reject('修改目标与用户请求不一致。', effectiveRisk);
+    }
+    final amount = plan is AiActionPlanSafetyAmountView
+        ? (plan as AiActionPlanSafetyAmountView).safetyAmountMinor
+        : plan is AiActionPlanPolicyView
+            ? (plan as AiActionPlanPolicyView).amountMinor
+            : 0;
     if (amount > 0 && amount > policy.maxAmountMinor) {
       return _reject('金额超过自主执行上限。', effectiveRisk);
     }
@@ -743,11 +916,22 @@ class ActionPolicy {
       _ActionPlanEntity.budget => policy.allowUpdateBudget,
       _ActionPlanEntity.category => policy.allowUpdateCategory,
       _ActionPlanEntity.account => policy.allowUpdateAccount,
-      _ActionPlanEntity.recurring => policy.allowUpdateBudget,
-      _ActionPlanEntity.merchant => policy.allowUpdateBudget,
+      // Budget permission never grants recurring-rule or merchant-rule writes.
+      _ActionPlanEntity.recurring => false,
+      _ActionPlanEntity.merchant => false,
       _ActionPlanEntity.attachment => false,
       _ActionPlanEntity.unknown => false,
     };
+  }
+
+  bool _requiresManualConfirmation(AiActionPlanLike plan) {
+    final type = '${plan.typeWireName} ${plan.typeName}'.toLowerCase();
+    return type.contains('delete') ||
+        type.contains('restore') ||
+        type.contains('merge') ||
+        type.contains('archive') ||
+        type.contains('clear') ||
+        type.contains('destroy');
   }
 
   AiRiskLevel _riskForPlan(AiActionPlanLike plan) {
@@ -784,20 +968,19 @@ class ActionPolicy {
 
   bool _matchesPlanEntity(String text, AiActionPlanLike plan) {
     final lower = text.toLowerCase();
+    final clauses = const TurnIntentClassifier()._writeClauses(lower);
+    final scoped = clauses.isEmpty ? lower : clauses.join(' ');
     final entity = _planEntity(plan);
     return switch (entity) {
-      _ActionPlanEntity.transaction => _matchesTransaction(lower),
-      _ActionPlanEntity.budget => _containsAny(lower, const [
+      _ActionPlanEntity.transaction => _matchesTransaction(scoped),
+      _ActionPlanEntity.budget => _containsAny(scoped, const [
           '预算',
           '额度',
           'budget',
         ]),
-      _ActionPlanEntity.category => _containsAny(lower, const [
-          '分类',
-          '种类',
-          'category',
-        ]),
-      _ActionPlanEntity.account => _containsAny(lower, const [
+      _ActionPlanEntity.category =>
+        _matchesMasterDataWrite(lower, const ['分类', '种类', 'category']),
+      _ActionPlanEntity.account => _matchesMasterDataWrite(lower, const [
           '账户',
           '账号',
           '银行卡',
@@ -806,7 +989,7 @@ class ActionPolicy {
           'account',
           'card',
         ]),
-      _ActionPlanEntity.recurring => _containsAny(lower, const [
+      _ActionPlanEntity.recurring => _containsAny(scoped, const [
           '周期',
           '定期',
           '循环',
@@ -817,12 +1000,12 @@ class ActionPolicy {
           'repeat',
           'subscription',
         ]),
-      _ActionPlanEntity.merchant => _containsAny(lower, const [
+      _ActionPlanEntity.merchant => _containsAny(scoped, const [
           '商户',
           '商家',
           'merchant',
         ]),
-      _ActionPlanEntity.attachment => _containsAny(lower, const [
+      _ActionPlanEntity.attachment => _containsAny(scoped, const [
           '附件',
           '图片',
           '文件',
@@ -835,59 +1018,78 @@ class ActionPolicy {
   }
 
   bool _matchesTransaction(String lower) {
-    if (_containsAny(lower, const ['预算', '额度', 'budget'])) return false;
-    if (_containsAny(lower, const [
-      '周期规则',
-      '定期规则',
-      '自动扣款',
-      '订阅',
-      'recurring',
-      'subscription',
-    ])) {
-      return false;
+    final clauses = const TurnIntentClassifier()._writeClauses(lower);
+    final scoped = clauses.isEmpty ? [lower] : clauses;
+    for (final clause in scoped) {
+      // A clause that writes a budget or category master data is never a
+      // transaction plan, even when the same sentence mentions a transaction.
+      if (_containsAny(clause, const ['预算', '额度', 'budget'])) continue;
+      if (TurnIntentClassifier._masterDataWritePattern.hasMatch(clause)) {
+        continue;
+      }
+      if (_containsAny(clause, const [
+        '周期规则',
+        '定期规则',
+        '自动扣款',
+        '订阅',
+        'recurring',
+        'subscription',
+        '附件',
+        '图片',
+        '文件',
+        'attachment',
+      ])) {
+        continue;
+      }
+      if (_containsAny(clause, const [
+        '交易',
+        '流水',
+        '支出',
+        '收入',
+        '账目',
+        '记一笔',
+        '记下',
+        '记录',
+        '午餐',
+        '晚餐',
+        '早餐',
+        '餐饮',
+        '交通',
+        '购物',
+        '工资',
+        '转账',
+        '金额',
+        '备注',
+        '描述',
+        '日期',
+        '标题',
+        '元',
+        '¥',
+        '￥',
+        'transaction',
+        'expense',
+        'income',
+        'record',
+        'amount',
+        'note',
+        'description',
+        'date',
+      ])) {
+        return true;
+      }
     }
-    if (_containsAny(lower, const [
-      '附件',
-      '图片',
-      '文件',
-      'attachment',
-    ])) {
-      return false;
-    }
-    return _containsAny(lower, const [
-      '交易',
-      '流水',
-      '支出',
-      '收入',
-      '账目',
-      '记一笔',
-      '记下',
-      '记录',
-      '午餐',
-      '晚餐',
-      '早餐',
-      '餐饮',
-      '交通',
-      '购物',
-      '工资',
-      '转账',
-      '金额',
-      '备注',
-      '描述',
-      '日期',
-      '标题',
-      '元',
-      '¥',
-      '￥',
-      'transaction',
-      'expense',
-      'income',
-      'record',
-      'amount',
-      'note',
-      'description',
-      'date',
-    ]);
+    return false;
+  }
+
+  bool _matchesMasterDataWrite(String text, List<String> markers) {
+    final clauses =
+        const TurnIntentClassifier()._writeClauses(text.toLowerCase());
+    final scoped = clauses.isEmpty ? [text.toLowerCase()] : clauses;
+    return scoped.any(
+      (clause) =>
+          TurnIntentClassifier._masterDataWritePattern.hasMatch(clause) &&
+          _containsAny(clause, markers),
+    );
   }
 
   _ActionPlanEntity _planEntity(AiActionPlanLike plan) {
@@ -948,4 +1150,25 @@ class AiPolicyLimits {
   final bool allowUpdateBudget;
   final bool allowUpdateCategory;
   final bool allowUpdateAccount;
+
+  /// Intersects the permission snapshot with the latest settings. Every
+  /// numeric ceiling keeps the smaller value and every switch requires both
+  /// snapshots to allow the entity.
+  AiPolicyLimits intersect(AiPolicyLimits other) {
+    int minInt(int a, int b) => a < b ? a : b;
+    return AiPolicyLimits(
+      maxTargets: minInt(maxTargets, other.maxTargets),
+      maxAmountMinor: minInt(maxAmountMinor, other.maxAmountMinor),
+      maxPlansPerTurn: minInt(maxPlansPerTurn, other.maxPlansPerTurn),
+      requireBiometricAboveMinor:
+          minInt(requireBiometricAboveMinor, other.requireBiometricAboveMinor),
+      allowCreateTransaction:
+          allowCreateTransaction && other.allowCreateTransaction,
+      allowUpdateTransaction:
+          allowUpdateTransaction && other.allowUpdateTransaction,
+      allowUpdateBudget: allowUpdateBudget && other.allowUpdateBudget,
+      allowUpdateCategory: allowUpdateCategory && other.allowUpdateCategory,
+      allowUpdateAccount: allowUpdateAccount && other.allowUpdateAccount,
+    );
+  }
 }

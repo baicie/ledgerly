@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
@@ -6,6 +7,18 @@ import 'package:uuid/uuid.dart';
 import '../../data/database.dart';
 import '../../data/ledger_repository.dart';
 import 'action_plan.dart';
+
+class AiActionPlanScope {
+  const AiActionPlanScope({
+    this.userMessageId,
+    this.runId,
+    this.stepKey,
+  });
+
+  final String? userMessageId;
+  final String? runId;
+  final String? stepKey;
+}
 
 class AiActionPlanStore {
   AiActionPlanStore(
@@ -21,11 +34,47 @@ class AiActionPlanStore {
   final DateTime Function() _clock;
   final Duration timeToLive;
 
+  static final Object _scopeZoneKey = Object();
+
+  Future<T> runWithScope<T>(
+    AiActionPlanScope scope,
+    Future<T> Function() action,
+  ) {
+    return runZoned(
+      action,
+      zoneValues: {_scopeZoneKey: scope},
+    );
+  }
+
+  Future<T> withTurnScope<T>({
+    required String userMessageId,
+    String? runId,
+    String? stepKey,
+    required Future<T> Function() action,
+  }) {
+    return runWithScope(
+      AiActionPlanScope(
+        userMessageId: userMessageId,
+        runId: runId,
+        stepKey: stepKey,
+      ),
+      action,
+    );
+  }
+
+  AiActionPlanScope get _currentScope {
+    final value = Zone.current[_scopeZoneKey];
+    return value is AiActionPlanScope ? value : const AiActionPlanScope();
+  }
+
   Future<AiActionPlan> createUpdatePlan({
     required String conversationId,
     required String bookId,
     required EditableTransaction target,
     required AiTransactionPatch patch,
+    String? userMessageId,
+    String? runId,
+    String? stepKey,
   }) {
     if (target.bookId != bookId) {
       throw const AiActionException('交易不属于当前账本。');
@@ -46,6 +95,9 @@ class AiActionPlanStore {
           patch: patch,
         ),
       ],
+      userMessageId: userMessageId,
+      runId: runId,
+      stepKey: stepKey,
     );
   }
 
@@ -53,6 +105,9 @@ class AiActionPlanStore {
     required String conversationId,
     required String bookId,
     required EditableTransaction target,
+    String? userMessageId,
+    String? runId,
+    String? stepKey,
   }) {
     if (target.bookId != bookId) {
       throw const AiActionException('交易不属于当前账本。');
@@ -71,6 +126,9 @@ class AiActionPlanStore {
           patch: const AiTransactionPatch(),
         ),
       ],
+      userMessageId: userMessageId,
+      runId: runId,
+      stepKey: stepKey,
     );
   }
 
@@ -79,6 +137,9 @@ class AiActionPlanStore {
     required String bookId,
     required EditableTransaction target,
     String? scopeId,
+    String? userMessageId,
+    String? runId,
+    String? stepKey,
   }) {
     if (target.bookId != bookId) {
       throw const AiActionException('交易不属于当前账本。');
@@ -102,6 +163,9 @@ class AiActionPlanStore {
         ),
       ],
       scopeId: scopeId,
+      userMessageId: userMessageId,
+      runId: runId,
+      stepKey: stepKey,
     );
   }
 
@@ -111,6 +175,9 @@ class AiActionPlanStore {
     required List<EditableTransaction> targets,
     required AiTransactionPatch patch,
     required String categoryName,
+    String? userMessageId,
+    String? runId,
+    String? stepKey,
   }) {
     if (targets.any((target) => target.bookId != bookId)) {
       throw const AiActionException('交易不属于当前账本。');
@@ -132,6 +199,9 @@ class AiActionPlanStore {
             patch: patch,
           ),
       ],
+      userMessageId: userMessageId,
+      runId: runId,
+      stepKey: stepKey,
     );
   }
 
@@ -142,6 +212,9 @@ class AiActionPlanStore {
     required String summary,
     required List<AiDataOperation> operations,
     String? scopeId,
+    String? userMessageId,
+    String? runId,
+    String? stepKey,
   }) {
     if (operations.isEmpty) {
       throw const AiActionException('修改计划没有可执行操作。');
@@ -157,6 +230,9 @@ class AiActionPlanStore {
       operations: const [],
       dataOperations: operations,
       scopeId: scopeId,
+      userMessageId: userMessageId,
+      runId: runId,
+      stepKey: stepKey,
     );
   }
 
@@ -168,6 +244,9 @@ class AiActionPlanStore {
     List<AiTransactionOperation> operations = const [],
     List<AiDataOperation> dataOperations = const [],
     String? scopeId,
+    String? userMessageId,
+    String? runId,
+    String? stepKey,
   }) {
     return _createPlan(
       conversationId: conversationId,
@@ -177,6 +256,9 @@ class AiActionPlanStore {
       operations: operations,
       dataOperations: dataOperations,
       scopeId: scopeId,
+      userMessageId: userMessageId,
+      runId: runId,
+      stepKey: stepKey,
     );
   }
 
@@ -188,6 +270,9 @@ class AiActionPlanStore {
     required List<AiTransactionOperation> operations,
     List<AiDataOperation> dataOperations = const [],
     String? scopeId,
+    String? userMessageId,
+    String? runId,
+    String? stepKey,
   }) async {
     if (operations.isEmpty && dataOperations.isEmpty) {
       throw const AiActionException('修改计划没有可执行操作。');
@@ -198,99 +283,373 @@ class AiActionPlanStore {
       operations: operations,
       dataOperations: dataOperations,
     );
-    final recent = await _db.customSelect(
-      '''
+    final scope = _currentScope;
+    final resolvedUserMessageId = userMessageId ?? scope.userMessageId;
+    final resolvedRunId = runId ?? scope.runId;
+    final resolvedStepKey = stepKey ?? scope.stepKey;
+    if ((resolvedRunId == null) != (resolvedStepKey == null)) {
+      throw const AiActionException('计划绑定需要同时提供运行和步骤。');
+    }
+    return _db.transaction(() async {
+      var scopedUserMessageId = resolvedUserMessageId;
+      if (resolvedRunId != null && resolvedStepKey != null) {
+        final runRow = await _db.customSelect(
+          'SELECT * FROM ai_agent_runs WHERE id = ? LIMIT 1',
+          variables: [Variable<String>(resolvedRunId)],
+          readsFrom: {},
+        ).getSingleOrNull();
+        if (runRow == null) {
+          throw const AiActionException('运行记录不存在，无法绑定修改计划。');
+        }
+        if (runRow.read<String>('book_id') != bookId ||
+            runRow.read<String>('conversation_id') != conversationId) {
+          throw const AiActionException('修改计划不属于当前账本或会话。');
+        }
+        if ((runRow.readNullable<int>('task_summary_version') ?? 0) <= 0) {
+          throw const AiActionException('旧任务没有检查点，禁止继续执行。');
+        }
+        final runUserMessageId = runRow.read<String>('user_message_id');
+        if (scopedUserMessageId != null &&
+            scopedUserMessageId != runUserMessageId) {
+          throw const AiActionException('修改计划请求范围不一致。');
+        }
+        scopedUserMessageId ??= runUserMessageId;
+        final stepRow = await _db.customSelect(
+          '''
+SELECT * FROM ai_tool_observations
+WHERE run_id = ? AND local_step_key = ?
+LIMIT 1
+''',
+          variables: [
+            Variable<String>(resolvedRunId),
+            Variable<String>(resolvedStepKey),
+          ],
+          readsFrom: {},
+        ).getSingleOrNull();
+        if (stepRow == null) {
+          throw const AiActionException('本地步骤不存在，无法绑定修改计划。');
+        }
+        final existingPlanId = stepRow.readNullable<String>('plan_id');
+        if (existingPlanId != null) {
+          final boundRow = await _db.customSelect(
+            '''
+SELECT * FROM ai_action_plans
+WHERE id = ? AND book_id = ? AND conversation_id = ?
+LIMIT 1
+''',
+            variables: [
+              Variable<String>(existingPlanId),
+              Variable<String>(bookId),
+              Variable<String>(conversationId),
+            ],
+            readsFrom: {},
+          ).getSingleOrNull();
+          final boundPlan = boundRow == null ? null : _decodePlan(boundRow);
+          if (boundPlan == null) {
+            throw const AiActionException('原绑定修改计划不存在。');
+          }
+          return _expireIfNeeded(boundPlan, now);
+        }
+      }
+
+      AiActionPlan? existing;
+      if (scopedUserMessageId != null) {
+        final rows = await _db.customSelect(
+          '''
+SELECT * FROM ai_action_plans
+WHERE book_id = ? AND conversation_id = ?
+  AND user_message_id = ? AND semantic_key = ?
+ORDER BY created_at DESC, rowid DESC
+''',
+          variables: [
+            Variable<String>(bookId),
+            Variable<String>(conversationId),
+            Variable<String>(scopedUserMessageId),
+            Variable<String>(semanticKey),
+          ],
+          readsFrom: {},
+        ).get();
+        for (final row in rows) {
+          final plan = _decodePlan(row);
+          if (plan == null) continue;
+          if (plan.status == AiActionPlanStatus.awaitingConfirmation ||
+              plan.status == AiActionPlanStatus.prepared) {
+            if (!plan.expiresAt.isAfter(now)) {
+              await _expirePlanRow(plan.id, bookId: bookId);
+              continue;
+            }
+            existing = plan;
+            break;
+          }
+          if (plan.status == AiActionPlanStatus.executing ||
+              plan.status == AiActionPlanStatus.applied) {
+            existing = plan;
+            break;
+          }
+        }
+      } else {
+        final rows = await _db.customSelect(
+          '''
 SELECT * FROM ai_action_plans
 WHERE conversation_id = ? AND book_id = ?
-ORDER BY created_at DESC
-LIMIT 50
+  AND status IN ('prepared', 'awaitingConfirmation', 'executing')
+ORDER BY created_at DESC, rowid DESC
 ''',
-      variables: [
-        Variable<String>(conversationId),
-        Variable<String>(bookId),
-      ],
-      readsFrom: {},
-    ).get();
-    for (final row in recent) {
-      final existing = _decodePlan(row);
-      if (existing == null || existing.type != type) continue;
-      if (existing.status != AiActionPlanStatus.awaitingConfirmation &&
-          existing.status != AiActionPlanStatus.executing) {
-        continue;
+          variables: [
+            Variable<String>(conversationId),
+            Variable<String>(bookId),
+          ],
+          readsFrom: {},
+        ).get();
+        for (final row in rows) {
+          final plan = _decodePlan(row);
+          if (plan == null || plan.type != type) continue;
+          final rowKey = row.readNullable<String>('semantic_key');
+          final existingKey = rowKey ??
+              _semanticKey(
+                type: plan.type,
+                operations: plan.operations,
+                dataOperations: plan.dataOperations,
+              );
+          if (existingKey != semanticKey) continue;
+          if (plan.status == AiActionPlanStatus.awaitingConfirmation &&
+              !plan.expiresAt.isAfter(now)) {
+            await _expirePlanRow(plan.id, bookId: bookId);
+            continue;
+          }
+          existing = plan;
+          break;
+        }
+        if (existing == null && scopeId != null) {
+          final appliedRows = await _db.customSelect(
+            '''
+SELECT * FROM ai_action_plans
+WHERE conversation_id = ? AND book_id = ? AND status = ?
+ORDER BY created_at DESC, rowid DESC
+''',
+            variables: [
+              Variable<String>(conversationId),
+              Variable<String>(bookId),
+              Variable<String>(AiActionPlanStatus.applied.name),
+            ],
+            readsFrom: {},
+          ).get();
+          for (final row in appliedRows) {
+            final plan = _decodePlan(row);
+            if (plan == null || plan.type != type || plan.scopeId != scopeId) {
+              continue;
+            }
+            final rowKey = row.readNullable<String>('semantic_key');
+            final existingKey = rowKey ??
+                _semanticKey(
+                  type: plan.type,
+                  operations: plan.operations,
+                  dataOperations: plan.dataOperations,
+                );
+            if (existingKey == semanticKey) {
+              existing = plan;
+              break;
+            }
+          }
+        }
       }
-      if (existing.status == AiActionPlanStatus.awaitingConfirmation &&
-          !existing.expiresAt.isAfter(now)) {
-        continue;
-      }
-      if (_semanticKey(
-            type: existing.type,
-            operations: existing.operations,
-            dataOperations: existing.dataOperations,
-          ) ==
-          semanticKey) {
+
+      if (existing != null) {
+        if (resolvedRunId != null && resolvedStepKey != null) {
+          await _bindStepInTransaction(
+            runId: resolvedRunId,
+            stepKey: resolvedStepKey,
+            planId: existing.id,
+          );
+        }
         return existing;
       }
-    }
-    if (scopeId != null) {
-      for (final row in recent) {
-        final existing = _decodePlan(row);
-        if (existing == null ||
-            existing.type != type ||
-            existing.status != AiActionPlanStatus.applied ||
-            existing.scopeId != scopeId) {
-          continue;
-        }
-        if (_semanticKey(
-              type: existing.type,
-              operations: existing.operations,
-              dataOperations: existing.dataOperations,
-            ) ==
-            semanticKey) {
-          return existing;
-        }
+
+      final plan = AiActionPlan(
+        id: _newId(),
+        bookId: bookId,
+        conversationId: conversationId,
+        type: type,
+        summary: summary,
+        operations: List.unmodifiable(operations),
+        dataOperations: List.unmodifiable(dataOperations),
+        scopeId: scopeId,
+        status: AiActionPlanStatus.awaitingConfirmation,
+        createdAt: now,
+        expiresAt: now.add(timeToLive),
+      );
+      if (AiActionPlan.tryParse(plan.toJson()) == null) {
+        throw const AiActionException('修改计划结构无效。');
       }
-    }
-    final plan = AiActionPlan(
-      id: _newId(),
-      bookId: bookId,
-      conversationId: conversationId,
-      type: type,
-      summary: summary,
-      operations: List.unmodifiable(operations),
-      dataOperations: List.unmodifiable(dataOperations),
-      scopeId: scopeId,
-      status: AiActionPlanStatus.awaitingConfirmation,
-      createdAt: now,
-      expiresAt: now.add(timeToLive),
-    );
-    if (AiActionPlan.tryParse(plan.toJson()) == null) {
-      throw const AiActionException('修改计划结构无效。');
-    }
-    await _db.customStatement(
-      '''
+      await _db.customStatement(
+        '''
 INSERT INTO ai_action_plans (
   id, conversation_id, book_id, action_type, status, revision, summary, plan_json,
   base_snapshot_json, error_message, execution_id, execution_started_at,
-  created_at, expires_at, applied_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL)
+  created_at, expires_at, applied_at, user_message_id, semantic_key
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL, ?, ?)
 ''',
-      [
-        plan.id,
-        plan.conversationId,
-        plan.bookId,
-        plan.type.wireName,
-        plan.status.name,
-        plan.revision,
-        plan.summary,
-        jsonEncode(plan.toJson()),
-        jsonEncode([
-          for (final operation in plan.operations) operation.before.toJson(),
-        ]),
-        plan.createdAt.millisecondsSinceEpoch,
-        plan.expiresAt.millisecondsSinceEpoch,
+        [
+          plan.id,
+          plan.conversationId,
+          plan.bookId,
+          plan.type.wireName,
+          plan.status.name,
+          plan.revision,
+          plan.summary,
+          jsonEncode(plan.toJson()),
+          jsonEncode([
+            for (final operation in plan.operations) operation.before.toJson(),
+          ]),
+          plan.createdAt.millisecondsSinceEpoch,
+          plan.expiresAt.millisecondsSinceEpoch,
+          scopedUserMessageId,
+          semanticKey,
+        ],
+      );
+      if (resolvedRunId != null && resolvedStepKey != null) {
+        await _bindStepInTransaction(
+          runId: resolvedRunId,
+          stepKey: resolvedStepKey,
+          planId: plan.id,
+        );
+      }
+      return plan;
+    });
+  }
+
+  Future<void> _bindStepInTransaction({
+    required String runId,
+    required String stepKey,
+    required String planId,
+  }) async {
+    final bound = await _db.customUpdate(
+      '''
+UPDATE ai_tool_observations
+SET plan_id = ?
+WHERE run_id = ? AND local_step_key = ? AND plan_id IS NULL
+''',
+      variables: [
+        Variable<String>(planId),
+        Variable<String>(runId),
+        Variable<String>(stepKey),
       ],
+      updates: {},
     );
-    return plan;
+    if (bound == 0) {
+      final row = await _db.customSelect(
+        '''
+SELECT plan_id FROM ai_tool_observations
+WHERE run_id = ? AND local_step_key = ?
+LIMIT 1
+''',
+        variables: [
+          Variable<String>(runId),
+          Variable<String>(stepKey),
+        ],
+        readsFrom: {},
+      ).getSingleOrNull();
+      if (row?.readNullable<String>('plan_id') == planId) return;
+      throw const AiActionException('本地步骤已绑定其他修改计划。');
+    }
+    final updatedRun = await _db.customUpdate(
+      '''
+UPDATE ai_agent_runs
+SET revision = revision + 1
+WHERE id = ? AND task_summary_version > 0
+''',
+      variables: [Variable<String>(runId)],
+      updates: {},
+    );
+    if (updatedRun != 1) {
+      throw const AiActionException('运行记录不存在或没有检查点。');
+    }
+  }
+
+  Future<void> _expirePlanRow(
+    String planId, {
+    required String bookId,
+  }) async {
+    await _db.customUpdate(
+      '''
+UPDATE ai_action_plans
+SET status = ?, error_message = ?
+WHERE id = ? AND book_id = ? AND status IN (?, ?)
+''',
+      variables: [
+        Variable<String>(AiActionPlanStatus.expired.name),
+        Variable<String>('修改预览已过期，请重新生成。'),
+        Variable<String>(planId),
+        Variable<String>(bookId),
+        Variable<String>(AiActionPlanStatus.awaitingConfirmation.name),
+        Variable<String>(AiActionPlanStatus.prepared.name),
+      ],
+      updates: {},
+    );
+  }
+
+  Future<AiActionPlan> _expireIfNeeded(
+    AiActionPlan plan,
+    DateTime now,
+  ) async {
+    if (plan.status != AiActionPlanStatus.awaitingConfirmation &&
+        plan.status != AiActionPlanStatus.prepared) {
+      return plan;
+    }
+    if (plan.expiresAt.isAfter(now)) return plan;
+    await _expirePlanRow(plan.id, bookId: plan.bookId);
+    return plan.copyWith(status: AiActionPlanStatus.expired);
+  }
+
+  Future<AiActionPlan?> getBoundPlanForStep({
+    required String runId,
+    required String stepKey,
+    required String bookId,
+  }) async {
+    final row = await _db.customSelect(
+      '''
+SELECT p.* FROM ai_action_plans p
+JOIN ai_tool_observations s ON s.plan_id = p.id
+WHERE s.run_id = ? AND s.local_step_key = ? AND p.book_id = ?
+LIMIT 1
+''',
+      variables: [
+        Variable<String>(runId),
+        Variable<String>(stepKey),
+        Variable<String>(bookId),
+      ],
+      readsFrom: {},
+    ).getSingleOrNull();
+    if (row == null) return null;
+    final decoded = _decodePlan(row);
+    if (decoded == null) return null;
+    return _expireIfNeeded(decoded, _clock().toUtc());
+  }
+
+  Future<({String? runId, String? userMessageId})?> originForPlan(
+    String planId, {
+    required String bookId,
+  }) async {
+    final row = await _db.customSelect(
+      '''
+SELECT s.run_id AS run_id, r.user_message_id AS user_message_id
+FROM ai_action_plans p
+LEFT JOIN ai_tool_observations s ON s.plan_id = p.id
+LEFT JOIN ai_agent_runs r ON r.id = s.run_id
+WHERE p.id = ? AND p.book_id = ?
+LIMIT 1
+''',
+      variables: [
+        Variable<String>(planId),
+        Variable<String>(bookId),
+      ],
+      readsFrom: {},
+    ).getSingleOrNull();
+    if (row == null) return null;
+    return (
+      runId: row.readNullable<String>('run_id'),
+      userMessageId: row.readNullable<String>('user_message_id'),
+    );
   }
 
   Future<AiActionPlan?> get(String id, {required String bookId}) async {
@@ -419,6 +778,41 @@ ${executionId == null ? '' : 'AND execution_id = ?'}
       errorMessage: '数据在预览后发生了变化，请重新生成修改计划。',
       executionId: executionId,
     );
+  }
+
+  /// Invalidates a prepared plan only when it is still the revision that was
+  /// checked. A concurrent executor may already have claimed or applied it;
+  /// preflight failure must never overwrite that state.
+  Future<bool> markPreflightFailed(
+    String id, {
+    required String bookId,
+    required int expectedRevision,
+    required String message,
+    bool stale = false,
+  }) async {
+    final updated = await _db.customUpdate(
+      '''
+UPDATE ai_action_plans
+SET status = ?, error_message = ?
+WHERE id = ? AND book_id = ? AND revision = ?
+  AND status IN (?, ?)
+''',
+      variables: [
+        Variable<String>(
+          stale
+              ? AiActionPlanStatus.stale.name
+              : AiActionPlanStatus.failed.name,
+        ),
+        Variable<String>(message),
+        Variable<String>(id),
+        Variable<String>(bookId),
+        Variable<int>(expectedRevision),
+        Variable<String>(AiActionPlanStatus.prepared.name),
+        Variable<String>(AiActionPlanStatus.awaitingConfirmation.name),
+      ],
+      updates: {},
+    );
+    return updated == 1;
   }
 
   Future<void> markFailed(
@@ -558,11 +952,16 @@ WHERE book_id = ? AND status = ?
       executionStartedAt: plan.executionStartedAt,
       appliedAt: plan.appliedAt,
     );
+    final updatedSemanticKey = _semanticKey(
+      type: type,
+      operations: remaining,
+      dataOperations: const [],
+    );
     final updated = await _db.customUpdate(
       '''
 UPDATE ai_action_plans
 SET action_type = ?, summary = ?, plan_json = ?, base_snapshot_json = ?,
-    revision = ?
+    revision = ?, semantic_key = ?
 WHERE id = ? AND book_id = ? AND status = ? AND revision = ?
 ''',
       variables: [
@@ -573,6 +972,7 @@ WHERE id = ? AND book_id = ? AND status = ? AND revision = ?
           for (final operation in remaining) operation.before.toJson(),
         ])),
         Variable<int>(updatedPlan.revision),
+        Variable<String>(updatedSemanticKey),
         Variable<String>(plan.id),
         Variable<String>(bookId),
         Variable<String>(AiActionPlanStatus.awaitingConfirmation.name),
@@ -689,18 +1089,57 @@ ${executionId == null ? '' : 'AND execution_id = ?'}
     required List<AiTransactionOperation> operations,
     required List<AiDataOperation> dataOperations,
   }) {
-    return jsonEncode({
-      'type': type.wireName,
-      'operations': [
-        for (final operation in operations) operation.toJson(),
-      ],
-      'data_operations': [
-        for (final operation in dataOperations)
-          if (operation.mutation == AiDataMutation.create)
-            (operation.toJson()..remove('target_id'))
-          else
-            operation.toJson(),
-      ],
-    });
+    final transactionOperations = [
+      for (final operation in operations)
+        {
+          'target': {'transaction_id': operation.transactionId},
+          'changes': _canonicalize(operation.patch.toJson()),
+        },
+    ]..sort((left, right) {
+        final leftKey = jsonEncode(left);
+        final rightKey = jsonEncode(right);
+        return leftKey.compareTo(rightKey);
+      });
+    final dataOperationsJson = [
+      for (final operation in dataOperations)
+        {
+          'entity': operation.entity.name,
+          'mutation': operation.mutation.name,
+          'target': operation.mutation == AiDataMutation.create
+              ? null
+              : operation.targetId,
+          'changes': operation.mutation == AiDataMutation.create
+              ? _canonicalize(operation.after)
+              : {
+                  'before': _canonicalize(operation.before),
+                  'after': _canonicalize(operation.after),
+                },
+        },
+    ]..sort((left, right) {
+        final leftKey = jsonEncode(left);
+        final rightKey = jsonEncode(right);
+        return leftKey.compareTo(rightKey);
+      });
+    return jsonEncode(
+      _canonicalize({
+        'type': type.wireName,
+        'operations': transactionOperations,
+        'data_operations': dataOperationsJson,
+      }),
+    );
+  }
+
+  static Object? _canonicalize(Object? value) {
+    if (value is Map) {
+      final entries = [
+        for (final entry in value.entries)
+          MapEntry(entry.key.toString(), _canonicalize(entry.value)),
+      ]..sort((left, right) => left.key.compareTo(right.key));
+      return {for (final entry in entries) entry.key: entry.value};
+    }
+    if (value is List) {
+      return [for (final item in value) _canonicalize(item)];
+    }
+    return value;
   }
 }

@@ -2094,5 +2094,65 @@
       "category": {"type": "String"},
       "account": {"type": "String"}
     }
-  }
+  },
+  "aiChatReasoning": "思考",
+  "aiChatReasoningFast": "快速",
+  "aiChatReasoningBalanced": "标准",
+  "aiChatReasoningDeep": "深入",
+  "aiChatReasoningStrict": "严谨",
+  "aiChatReasoningFastSubtitle": "简单查询、单笔草稿和明确的小修改，禁止复杂批量计划。",
+  "aiChatReasoningBalancedSubtitle": "日常记账的默认档位，兼顾速度和校验。",
+  "aiChatReasoningDeepSubtitle": "多条件查询、批量修改和复杂交易，可分步核对。",
+  "aiChatReasoningStrictSubtitle": "高金额、复杂分录和跨实体计划，增加只读预检。",
+  "aiChatReasoningBudget": "{rounds} 轮 · {seconds} 秒超时",
+  "@aiChatReasoningBudget": {
+    "placeholders": {
+      "rounds": {"type": "int"},
+      "seconds": {"type": "int"}
+    }
+  },
+  "aiChatPolicyWrite": "写入",
+  "aiChatPolicyMemory": "记忆",
+  "aiChatPolicyToolBudget": "工具预算：{rounds} 轮",
+  "@aiChatPolicyToolBudget": {
+    "placeholders": {
+      "rounds": {"type": "int"}
+    }
+  },
+  "aiChatMemoryOff": "关闭",
+  "aiChatMemoryConversation": "当前对话",
+  "aiChatMemoryBook": "当前账本",
+  "aiChatMemoryAllBooks": "所有账本",
+  "aiActionPlanLocked": "应用已锁定，未执行修改。",
+  "aiActionPlanBiometricReason": "确认高风险账本修改",
+  "aiActionPlanBiometricBlocked": "身份验证未通过或不可用，未执行修改。",
+  "aiRunProgressThinking": "正在执行…",
+  "aiRunProgressWaiting": "等待确认",
+  "aiRunProgressWaitingHint": "确认或取消前不会写入账本。",
+  "aiRunProgressStopping": "正在停止…",
+  "aiRunProgressPaused": "任务已暂停，可继续任务",
+  "aiRunProgressFailed": "执行未完成",
+  "aiRunProgressTools": "工具 {used} / {limit}",
+  "@aiRunProgressTools": {
+    "placeholders": {
+      "used": {"type": "int"},
+      "limit": {"type": "int"}
+    }
+  },
+  "aiRunProgressCompletedSteps": "已完成 {count} 步",
+  "@aiRunProgressCompletedSteps": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "aiRunProgressStop": "停止",
+  "aiRunProgressContinue": "继续任务",
+  "aiRunProgressToolPlan": "生成修改计划",
+  "aiRunProgressToolMemory": "检索记忆",
+  "aiRunProgressToolBudget": "查询预算",
+  "aiRunProgressToolCategories": "查询分类",
+  "aiRunProgressToolAccounts": "查询账户余额",
+  "aiRunProgressToolTransactions": "查询流水",
+  "aiRunProgressToolCheck": "检查账本",
+  "aiRunProgressToolOther": "处理账本操作"
 }

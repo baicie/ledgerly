@@ -32,7 +32,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 17;
 
   static const aiInsightsTableDdl = '''
 CREATE TABLE IF NOT EXISTS ai_insights (
@@ -161,7 +161,9 @@ CREATE TABLE IF NOT EXISTS ai_action_plans (
   execution_started_at INTEGER,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  applied_at INTEGER
+  applied_at INTEGER,
+  user_message_id TEXT,
+  semantic_key TEXT
 );
 ''';
 
@@ -218,7 +220,14 @@ CREATE TABLE IF NOT EXISTS ai_agent_runs (
   tool_rounds INTEGER NOT NULL DEFAULT 0,
   started_at INTEGER NOT NULL,
   completed_at INTEGER,
-  failure_code TEXT
+  failure_code TEXT,
+  revision INTEGER NOT NULL DEFAULT 0,
+  next_sequence INTEGER NOT NULL DEFAULT 0,
+  remaining_requests INTEGER NOT NULL DEFAULT 0,
+  remaining_autonomous_plans INTEGER NOT NULL DEFAULT 0,
+  pause_reason TEXT,
+  task_summary_json TEXT,
+  task_summary_version INTEGER NOT NULL DEFAULT 0
 );
 ''';
 
@@ -230,8 +239,23 @@ CREATE TABLE IF NOT EXISTS ai_tool_observations (
   arguments_json TEXT NOT NULL,
   result_json TEXT NOT NULL,
   result_visibility TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  local_step_key TEXT,
+  step_order INTEGER,
+  status TEXT NOT NULL DEFAULT 'completed',
+  plan_id TEXT
 );
+''';
+
+  static const aiPlanCheckpointIndexesDdl = '''
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_plan_turn_semantic
+  ON ai_action_plans(user_message_id, semantic_key)
+  WHERE user_message_id IS NOT NULL
+    AND semantic_key IS NOT NULL
+    AND status IN
+      ('prepared', 'awaitingConfirmation', 'executing', 'applied');
+CREATE INDEX IF NOT EXISTS idx_ai_plan_turn_lookup
+  ON ai_action_plans(conversation_id, user_message_id, created_at DESC);
 ''';
 
   static const aiAuditEventsTableDdl = '''
@@ -249,6 +273,20 @@ CREATE TABLE IF NOT EXISTS ai_audit_events (
   autonomous INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+''';
+
+  static const aiAgentCheckpointIndexesDdl = '''
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_tool_observation_run_step_key
+  ON ai_tool_observations(run_id, local_step_key)
+  WHERE local_step_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_tool_observation_run_step_order
+  ON ai_tool_observations(run_id, step_order)
+  WHERE step_order IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ai_tool_observation_plan
+  ON ai_tool_observations(plan_id)
+  WHERE plan_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ai_agent_runs_conversation_status
+  ON ai_agent_runs(conversation_id, status, started_at DESC);
 ''';
 
   static const aiAgentIndexesDdl = '''
@@ -279,12 +317,14 @@ CREATE INDEX IF NOT EXISTS idx_ai_audit_events_book_created
           await customStatement(aiChatIndexesDdl);
           await customStatement(aiActionPlansTableDdl);
           await customStatement(aiActionPlanIndexesDdl);
+          await customStatement(aiPlanCheckpointIndexesDdl);
           await customStatement(aiMemoriesTableDdl);
           await customStatement(aiMemoryEventsTableDdl);
           await customStatement(aiAgentRunsTableDdl);
           await customStatement(aiToolObservationsTableDdl);
           await customStatement(aiAuditEventsTableDdl);
           await customStatement(aiAgentIndexesDdl);
+          await customStatement(aiAgentCheckpointIndexesDdl);
         },
         onUpgrade: (m, from, to) async {
           if (from < 2) {
@@ -388,6 +428,90 @@ LIMIT 1
               }
             }
           }
+          if (from < 17) {
+            await _ensureColumn(
+              'ai_agent_runs',
+              'revision',
+              'INTEGER NOT NULL DEFAULT 0',
+            );
+            await _ensureColumn(
+              'ai_agent_runs',
+              'next_sequence',
+              'INTEGER NOT NULL DEFAULT 0',
+            );
+            await _ensureColumn(
+              'ai_agent_runs',
+              'remaining_requests',
+              'INTEGER NOT NULL DEFAULT 0',
+            );
+            await _ensureColumn(
+              'ai_agent_runs',
+              'remaining_autonomous_plans',
+              'INTEGER NOT NULL DEFAULT 0',
+            );
+            await _ensureColumn('ai_agent_runs', 'pause_reason', 'TEXT');
+            await _ensureColumn('ai_agent_runs', 'task_summary_json', 'TEXT');
+            await _ensureColumn(
+              'ai_agent_runs',
+              'task_summary_version',
+              'INTEGER NOT NULL DEFAULT 0',
+            );
+            await _ensureColumn(
+              'ai_tool_observations',
+              'local_step_key',
+              'TEXT',
+            );
+            await _ensureColumn(
+              'ai_tool_observations',
+              'step_order',
+              'INTEGER',
+            );
+            await _ensureColumn(
+              'ai_tool_observations',
+              'status',
+              "TEXT NOT NULL DEFAULT 'completed'",
+            );
+            await _ensureColumn('ai_tool_observations', 'plan_id', 'TEXT');
+            await _ensureColumn(
+              'ai_action_plans',
+              'user_message_id',
+              'TEXT',
+            );
+            await _ensureColumn('ai_action_plans', 'semantic_key', 'TEXT');
+            if (await _tableExists('ai_action_plans')) {
+              await customStatement(aiPlanCheckpointIndexesDdl);
+            }
+            if (await _tableExists('ai_agent_runs') &&
+                await _tableExists('ai_tool_observations')) {
+              await customStatement(aiAgentCheckpointIndexesDdl);
+            }
+          }
         },
       );
+
+  Future<bool> _tableExists(String table) async {
+    final rows = await customSelect(
+      '''
+SELECT 1
+FROM sqlite_master
+WHERE type = 'table' AND name = ?
+LIMIT 1
+''',
+      variables: [Variable<String>(table)],
+    ).get();
+    return rows.isNotEmpty;
+  }
+
+  Future<void> _ensureColumn(
+    String table,
+    String column,
+    String definition,
+  ) async {
+    if (!await _tableExists(table)) return;
+    final columns = await customSelect("PRAGMA table_info('$table')").get();
+    if (columns.any((row) => row.read<String>('name') == column)) return;
+    await customStatement(
+      'ALTER TABLE $table ADD COLUMN $column $definition',
+    );
+  }
 }

@@ -2,15 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../ai/agent/reasoning_level.dart';
 import '../../ai/ai_models.dart';
+import '../../ai/chat/action_plan.dart';
 import '../../ai/chat/chat_controller.dart';
 import '../../ai/chat/chat_models.dart';
 import '../../ai/chat/chat_tool_registry.dart';
 import '../../l10n/l10n.dart';
 import '../ai_providers.dart';
 import '../design/ledgerly_theme.dart';
+import '../providers.dart' show appLockControllerProvider;
 import '../quick_entry.dart';
 import '../widgets/ai_action_plan_card.dart';
+import '../widgets/ai_run_progress.dart';
 
 class AiChatPage extends ConsumerStatefulWidget {
   const AiChatPage({
@@ -28,34 +32,50 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
   final _input = TextEditingController();
   final _focus = FocusNode();
   final _scroll = ScrollController();
-  late final ChatController _controller;
-  var _messageCount = 0;
+  ChatController? _boundController;
+  var _savingReasoning = false;
 
   ChatPageContext get _pageContext => widget.launchRequest.context;
+  ChatController get _controller => ref.read(chatControllerProvider);
 
   @override
   void initState() {
     super.initState();
-    _controller = ref.read(chatControllerProvider);
-    _controller.addListener(_handleControllerChange);
+    _bindController(ref.read(chatControllerProvider));
     _input
       ..text = widget.launchRequest.initialPrompt ?? ''
       ..addListener(_handleInputChange);
+  }
+
+  void _bindController(ChatController controller) {
+    if (identical(controller, _boundController)) return;
+    final previous = _boundController;
+    if (previous?.sending == true) previous?.stop();
+    previous?.removeListener(_handleControllerChange);
+    _boundController = controller;
+    controller.addListener(_handleControllerChange);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _controller.initialize();
-      if (!mounted) return;
-      if (_pageContext.source == ChatEntrySource.reports ||
-          _pageContext.source == ChatEntrySource.insight) {
-        _controller.startNewConversation();
-      }
-      _messageCount = _controller.visibleMessages.length;
-      _scrollToBottom(immediate: true);
+      await _initializeController(controller);
     });
+  }
+
+  Future<void> _initializeController(ChatController controller) async {
+    if (!mounted || !identical(controller, _boundController)) return;
+    await controller.initialize();
+    if (!mounted || !identical(controller, _boundController)) return;
+    if (_pageContext.source == ChatEntrySource.reports ||
+        _pageContext.source == ChatEntrySource.insight) {
+      controller.startNewConversation();
+    }
+    _scrollToBottom(immediate: true, force: true);
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_handleControllerChange);
+    final controller = _boundController;
+    if (controller?.sending == true) controller?.stop();
+    _boundController?.removeListener(_handleControllerChange);
+    _boundController = null;
     _input
       ..removeListener(_handleInputChange)
       ..dispose();
@@ -70,18 +90,18 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
 
   void _handleControllerChange() {
     if (!mounted) return;
-    final nextCount = _controller.visibleMessages.length;
-    if (nextCount != _messageCount || _controller.sending) {
-      _messageCount = nextCount;
-      _scrollToBottom();
-    }
+    final controller = _boundController;
+    if (controller == null) return;
+    _scrollToBottom();
     setState(() {});
   }
 
-  void _scrollToBottom({bool immediate = false}) {
+  void _scrollToBottom({bool immediate = false, bool force = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
-      final target = _scroll.position.maxScrollExtent;
+      final position = _scroll.position;
+      if (!force && position.maxScrollExtent - position.pixels > 140) return;
+      final target = position.maxScrollExtent;
       if (immediate) {
         _scroll.jumpTo(target);
       } else {
@@ -97,20 +117,22 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty) return;
+    final controller = _controller;
+    if (controller.sending) return;
     final settings = ref.read(aiSettingsControllerProvider).settings;
     if (!settings.isConfigured) {
       await _openSettings();
       return;
     }
     _focus.unfocus();
-    final result = await _controller.send(
+    final result = await controller.send(
       text: text,
       settings: settings,
       pageContext: _pageContext,
     );
-    if (!mounted) return;
+    if (!mounted || !identical(controller, _boundController)) return;
     if (result == null) {
-      final messages = _controller.visibleMessages;
+      final messages = controller.visibleMessages;
       if (messages.isNotEmpty &&
           messages.last.role == ChatMessageRole.user &&
           messages.last.content == text) {
@@ -131,18 +153,71 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
     return context.push<void>('/settings/ai');
   }
 
+  Future<void> _resume() async {
+    final controller = _controller;
+    if (!controller.canContinueTask) return;
+    final settings = ref.read(aiSettingsControllerProvider).settings;
+    await controller.resume(settings: settings, pageContext: _pageContext);
+    if (!mounted || !identical(controller, _boundController)) return;
+    _scrollToBottom();
+  }
+
+  Future<void> _continueAfterPlan(AiActionPlan plan) async {
+    if (!mounted) return;
+    final controller = _boundController;
+    if (controller == null ||
+        controller.bookId != plan.bookId ||
+        controller.conversation?.id != plan.conversationId ||
+        ref.read(appLockControllerProvider).locked) {
+      return;
+    }
+    final settings = ref.read(aiSettingsControllerProvider).settings;
+    await controller.continueAfterConfirmation(
+      planId: plan.id,
+      settings: settings,
+      pageContext: _pageContext,
+    );
+    if (!mounted || !identical(controller, _boundController)) return;
+    _scrollToBottom();
+  }
+
   Future<void> _pauseAutonomous() async {
     final controller = ref.read(aiSettingsControllerProvider);
-    await controller.save(
-      controller.settings.copyWith(
-        chatExecutionMode: AiChatExecutionMode.confirm,
-      ),
-    );
+    try {
+      await controller.save(
+        controller.settings.copyWith(
+          chatExecutionMode: AiChatExecutionMode.confirm,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(l10nOf(context).saveFailed('$error'));
+    }
+  }
+
+  Future<void> _selectReasoningLevel(AiReasoningLevel level) async {
+    if (_savingReasoning || _controller.sending) return;
+    final controller = ref.read(aiSettingsControllerProvider);
+    if (controller.settings.reasoningLevel == level) return;
+    setState(() => _savingReasoning = true);
+    try {
+      await controller.save(
+        controller.settings.copyWith(reasoningLevel: level),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(l10nOf(context).saveFailed('$error'));
+    } finally {
+      if (mounted) {
+        setState(() => _savingReasoning = false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = ref.watch(chatControllerProvider);
+    _bindController(controller);
     final settings = ref.watch(aiSettingsControllerProvider).settings;
     final l10n = l10nOf(context);
     final wide = MediaQuery.sizeOf(context).width >= 1000;
@@ -281,6 +356,10 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
     AiSettings settings,
     AppLocalizations l10n,
   ) {
+    final locked = ref.watch(appLockControllerProvider).locked;
+    ref.listen(appLockControllerProvider, (previous, next) {
+      if (next.locked) _boundController?.pause();
+    });
     return Column(
       children: [
         if (!settings.isConfigured)
@@ -295,7 +374,14 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
             l10n: l10n,
             onPause: _pauseAutonomous,
           ),
-        _ChatPolicyStrip(settings: settings),
+        _ChatPolicyStrip(
+          settings: settings,
+          reasoningLevel: controller.sending
+              ? (controller.activeReasoningLevel ?? settings.reasoningLevel)
+              : settings.reasoningLevel,
+          enabled: !controller.sending && !_savingReasoning,
+          onSelectReasoning: _selectReasoningLevel,
+        ),
         Expanded(
           child: controller.loading && controller.visibleMessages.isEmpty
               ? const Center(child: CircularProgressIndicator())
@@ -310,29 +396,36 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
                     )
                   : _messageList(controller, l10n),
         ),
+        if (controller.showRunProgress)
+          AiRunProgress(
+            events: controller.runEvents,
+            streamingAnswer: controller.streamingAnswer,
+            sending: controller.sending,
+            stopping: controller.stopping,
+            waitingForConfirmation: controller.waitingForConfirmation,
+            canContinue: controller.canContinueTask,
+            onStop: controller.stop,
+            onContinue: _resume,
+          ),
         if (controller.error != null)
           _ErrorBanner(
             l10n: l10n,
             error: controller.error!,
             onDismiss: controller.clearError,
           ),
-        _composer(controller, settings, l10n),
+        _composer(controller, settings, l10n, locked),
       ],
     );
   }
 
   Widget _messageList(ChatController controller, AppLocalizations l10n) {
     final messages = controller.visibleMessages;
-    final extra = controller.sending ? 1 : 0;
     return ListView.builder(
       key: const Key('ai-chat-message-list'),
       controller: _scroll,
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
-      itemCount: messages.length + extra,
+      itemCount: messages.length,
       itemBuilder: (context, index) {
-        if (index >= messages.length) {
-          return _ThinkingBubble(l10n: l10n);
-        }
         final message = messages[index];
         return Padding(
           padding: const EdgeInsets.only(bottom: 18),
@@ -346,6 +439,7 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
                   onOpenAction: _showAction,
                   onRegeneratePlan: _prefillRegeneratePlan,
                   onChooseCandidate: _chooseCandidate,
+                  onPlanSettled: _continueAfterPlan,
                 ),
         );
       },
@@ -356,9 +450,14 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
     ChatController controller,
     AiSettings settings,
     AppLocalizations l10n,
+    bool locked,
   ) {
+    final blocked = locked ||
+        controller.waitingForConfirmation ||
+        controller.canContinueTask;
     final canSend = settings.isConfigured &&
         !controller.sending &&
+        !blocked &&
         _input.text.trim().isNotEmpty;
     return Container(
       decoration: const BoxDecoration(
@@ -377,7 +476,8 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
                   key: const Key('ai-chat-input'),
                   controller: _input,
                   focusNode: _focus,
-                  enabled: settings.isConfigured && !controller.sending,
+                  enabled:
+                      settings.isConfigured && !controller.sending && !blocked,
                   minLines: 1,
                   maxLines: 4,
                   maxLength: 4000,
@@ -394,20 +494,20 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
                 ),
               ),
               const SizedBox(width: 8),
-              IconButton.filled(
-                key: const Key('ai-chat-send'),
-                tooltip: l10n.aiChatSend,
-                onPressed: canSend ? _send : null,
-                icon: controller.sending
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.arrow_upward_rounded),
-              ),
+              if (controller.sending)
+                IconButton.filled(
+                  key: const Key('ai-chat-stop'),
+                  tooltip: l10n.aiRunProgressStop,
+                  onPressed: controller.stopping ? null : controller.stop,
+                  icon: const Icon(Icons.stop_rounded),
+                )
+              else
+                IconButton.filled(
+                  key: const Key('ai-chat-send'),
+                  tooltip: l10n.aiChatSend,
+                  onPressed: canSend ? _send : null,
+                  icon: const Icon(Icons.arrow_upward_rounded),
+                ),
             ],
           ),
           const SizedBox(height: 5),
@@ -720,14 +820,27 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
 }
 
 class _ChatPolicyStrip extends StatelessWidget {
-  const _ChatPolicyStrip({required this.settings});
+  const _ChatPolicyStrip({
+    required this.settings,
+    required this.reasoningLevel,
+    required this.enabled,
+    required this.onSelectReasoning,
+  });
 
   final AiSettings settings;
+  final AiReasoningLevel reasoningLevel;
+  final bool enabled;
+  final ValueChanged<AiReasoningLevel> onSelectReasoning;
 
   @override
   Widget build(BuildContext context) {
-    final mode = settings.isAutonomous ? '完全自主' : '每次确认';
-    final memory = settings.memoryMode.label;
+    final l10n = l10nOf(context);
+    final theme = Theme.of(context);
+    final mode = settings.isAutonomous
+        ? l10n.aiChatModeAutonomous
+        : l10n.aiChatModeConfirm;
+    final memory = _memoryLabel(l10n, settings.memoryMode);
+    final separator = _policySeparator(l10n);
     return Container(
       key: const Key('ai-chat-policy-strip'),
       width: double.infinity,
@@ -738,28 +851,203 @@ class _ChatPolicyStrip extends StatelessWidget {
       ),
       child: Wrap(
         spacing: 12,
-        runSpacing: 2,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Text(
-            '思考：${settings.reasoningLevel.label}',
-            style: Theme.of(context).textTheme.bodySmall,
+          _ReasoningMenu(
+            level: reasoningLevel,
+            enabled: enabled,
+            onSelected: onSelectReasoning,
           ),
           Text(
-            '写入：$mode',
-            style: Theme.of(context).textTheme.bodySmall,
+            '${l10n.aiChatPolicyWrite}$separator$mode',
+            style: theme.textTheme.bodySmall,
           ),
           Text(
-            '记忆：$memory',
-            style: Theme.of(context).textTheme.bodySmall,
+            '${l10n.aiChatPolicyMemory}$separator$memory',
+            style: theme.textTheme.bodySmall,
           ),
           Text(
-            '工具预算：${settings.effectiveMaxToolRounds} 轮',
-            style: Theme.of(context).textTheme.bodySmall,
+            l10n.aiChatPolicyToolBudget(reasoningLevel.maxToolRounds),
+            style: theme.textTheme.bodySmall,
           ),
         ],
       ),
     );
   }
+}
+
+class _ReasoningMenu extends StatelessWidget {
+  const _ReasoningMenu({
+    required this.level,
+    required this.enabled,
+    required this.onSelected,
+  });
+
+  final AiReasoningLevel level;
+  final bool enabled;
+  final ValueChanged<AiReasoningLevel> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = l10nOf(context);
+    final theme = Theme.of(context);
+    final label = _reasoningLabel(l10n, level);
+    final budget = l10n.aiChatReasoningBudget(
+      level.maxToolRounds,
+      level.timeout.inSeconds,
+    );
+    final width = MediaQuery.sizeOf(context).width;
+    final maxWidth = width > 28 ? width - 28 : width;
+    final currentText =
+        '${l10n.aiChatReasoning}${_policySeparator(l10n)}$label · $budget';
+    return PopupMenuButton<AiReasoningLevel>(
+      key: const Key('ai-chat-reasoning-menu'),
+      tooltip: l10n.aiChatReasoning,
+      enabled: enabled,
+      onSelected: onSelected,
+      itemBuilder: (menuContext) => [
+        for (final option in AiReasoningLevel.values)
+          PopupMenuItem<AiReasoningLevel>(
+            key: Key('ai-chat-reasoning-${option.name}'),
+            value: option,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: KeyedSubtree(
+              key: Key('ai-chat-reasoning-option-${option.name}'),
+              child: Semantics(
+                selected: option == level,
+                button: true,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 260),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        child: option == level
+                            ? Icon(
+                                Icons.check_rounded,
+                                key: Key(
+                                  'ai-chat-reasoning-selected-${option.name}',
+                                ),
+                                size: 18,
+                                color: theme.colorScheme.primary,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  _reasoningLabel(l10n, option),
+                                  style: theme.textTheme.labelLarge?.copyWith(
+                                    fontWeight: option == level
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                                Text(
+                                  l10n.aiChatReasoningBudget(
+                                    option.maxToolRounds,
+                                    option.timeout.inSeconds,
+                                  ),
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _reasoningSubtitle(l10n, option),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: LedgerlyColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: KeyedSubtree(
+          key: const Key('ai-chat-reasoning-button'),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.psychology_outlined,
+                size: 16,
+                color: enabled ? LedgerlyColors.brand : LedgerlyColors.muted,
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  currentText,
+                  key: const Key('ai-chat-reasoning-current'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: enabled ? null : LedgerlyColors.muted,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.expand_more,
+                size: 16,
+                color: enabled
+                    ? LedgerlyColors.muted
+                    : LedgerlyColors.muted.withValues(alpha: 0.5),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _reasoningLabel(AppLocalizations l10n, AiReasoningLevel level) {
+  return switch (level) {
+    AiReasoningLevel.fast => l10n.aiChatReasoningFast,
+    AiReasoningLevel.balanced => l10n.aiChatReasoningBalanced,
+    AiReasoningLevel.deep => l10n.aiChatReasoningDeep,
+    AiReasoningLevel.strict => l10n.aiChatReasoningStrict,
+  };
+}
+
+String _reasoningSubtitle(AppLocalizations l10n, AiReasoningLevel level) {
+  return switch (level) {
+    AiReasoningLevel.fast => l10n.aiChatReasoningFastSubtitle,
+    AiReasoningLevel.balanced => l10n.aiChatReasoningBalancedSubtitle,
+    AiReasoningLevel.deep => l10n.aiChatReasoningDeepSubtitle,
+    AiReasoningLevel.strict => l10n.aiChatReasoningStrictSubtitle,
+  };
+}
+
+String _policySeparator(AppLocalizations l10n) {
+  return l10n.localeName.startsWith('zh') ? '：' : ': ';
+}
+
+String _memoryLabel(AppLocalizations l10n, AiMemoryMode mode) {
+  return switch (mode) {
+    AiMemoryMode.off => l10n.aiChatMemoryOff,
+    AiMemoryMode.conversation => l10n.aiChatMemoryConversation,
+    AiMemoryMode.book => l10n.aiChatMemoryBook,
+    AiMemoryMode.allBooks => l10n.aiChatMemoryAllBooks,
+  };
 }
 
 class _ContextPanel extends StatelessWidget {
@@ -1242,6 +1530,7 @@ class _AssistantMessage extends StatelessWidget {
     required this.onOpenAction,
     required this.onRegeneratePlan,
     required this.onChooseCandidate,
+    required this.onPlanSettled,
   });
 
   final ChatMessage message;
@@ -1251,6 +1540,7 @@ class _AssistantMessage extends StatelessWidget {
   final ValueChanged<ChatAction> onOpenAction;
   final VoidCallback onRegeneratePlan;
   final ValueChanged<ChatTransactionRef> onChooseCandidate;
+  final Future<void> Function(AiActionPlan plan) onPlanSettled;
 
   @override
   Widget build(BuildContext context) {
@@ -1327,6 +1617,7 @@ class _AssistantMessage extends StatelessWidget {
             child: AiActionPlanCard(
               planId: planId,
               onRegenerate: onRegeneratePlan,
+              onSettled: onPlanSettled,
             ),
           ),
         if (structured.ambiguousCandidates.isNotEmpty)
@@ -1683,32 +1974,6 @@ class _SourceRow extends StatelessWidget {
             ),
           ),
       ],
-    );
-  }
-}
-
-class _ThinkingBubble extends StatelessWidget {
-  const _ThinkingBubble({required this.l10n});
-
-  final AppLocalizations l10n;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: Row(
-        children: [
-          const SizedBox.square(
-            dimension: 18,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            l10n.aiChatThinking,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-        ],
-      ),
     );
   }
 }

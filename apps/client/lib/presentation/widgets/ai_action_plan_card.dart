@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../ai/agent/agent_policy.dart';
 import '../../ai/chat/action_plan.dart';
 import '../../ai/chat/turn_intent.dart';
 import '../../l10n/l10n.dart';
@@ -13,10 +14,15 @@ class AiActionPlanCard extends ConsumerStatefulWidget {
     super.key,
     required this.planId,
     this.onRegenerate,
+    this.onSettled,
   });
 
   final String planId;
   final VoidCallback? onRegenerate;
+
+  /// Called after a confirmation or cancellation is persisted. The page
+  /// decides whether a waiting run may continue in the current session.
+  final Future<void> Function(AiActionPlan plan)? onSettled;
 
   @override
   ConsumerState<AiActionPlanCard> createState() => _AiActionPlanCardState();
@@ -390,32 +396,69 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
   }
 
   Future<void> _confirm(AiActionPlan plan) async {
+    if (_busy) return;
     final l10n = L10n.current;
-    if (plan.targetCount > 10) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(l10n.aiActionPlanLargeBatchTitle),
-          content: Text(l10n.aiActionPlanLargeBatchBody(plan.targetCount)),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(l10n.cancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(l10n.confirm),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true) return;
-    }
-    if (!mounted) return;
     setState(() => _busy = true);
+    var applied = false;
     try {
+      if (ref.read(appLockControllerProvider).locked) {
+        _showMessage(l10n.aiActionPlanLocked);
+        return;
+      }
+      if (plan.targetCount > 10) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(l10n.aiActionPlanLargeBatchTitle),
+            content: Text(l10n.aiActionPlanLargeBatchBody(plan.targetCount)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(l10n.cancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(l10n.confirm),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+        if (!mounted) return;
+      }
+      final limits = policyLimitsFromSettings(
+        ref.read(aiSettingsControllerProvider).settings.policy,
+      );
+      if (planRequiresBiometricConfirmation(plan, limits)) {
+        final biometric = ref.read(biometricAuthProvider);
+        var verified = false;
+        try {
+          verified = await biometric.isAvailable() &&
+              await biometric.authenticate(
+                reason: l10n.aiActionPlanBiometricReason,
+              );
+        } catch (_) {
+          verified = false;
+        }
+        if (!verified) {
+          if (mounted) {
+            _showMessage(l10n.aiActionPlanBiometricBlocked);
+          }
+          return;
+        }
+      }
+      if (!mounted) return;
+      if (ref.read(appLockControllerProvider).locked) {
+        _showMessage(l10n.aiActionPlanLocked);
+        return;
+      }
+      if (plan.id != widget.planId ||
+          ref.read(selectedBookIdProvider) != plan.bookId) {
+        return;
+      }
       await ref.read(aiActionExecutorProvider).confirm(plan.id);
       if (!mounted) return;
+      applied = true;
       invalidateLedgerViews(ref);
       ref.invalidate(reportSummaryProvider);
       ref.invalidate(reportTrendProvider);
@@ -424,34 +467,57 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
       ref.invalidate(monthDailyAiInsightsProvider);
       ref.invalidate(selectedMonthAiInsightProvider);
     } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.toString())),
-        );
-      }
+      if (mounted) _showMessage(error.toString());
     } finally {
-      ref.invalidate(aiActionPlanProvider(plan.id));
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        ref.invalidate(aiActionPlanProvider(plan.id));
+        setState(() => _busy = false);
+      }
     }
+    if (applied) await _settle(plan);
   }
 
   Future<void> _cancel(AiActionPlan plan) async {
+    if (_busy) return;
     setState(() => _busy = true);
+    var cancelled = false;
     try {
       await ref.read(aiActionExecutorProvider).cancel(plan.id);
+      if (!mounted) return;
+      cancelled = true;
     } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.toString())),
-        );
-      }
+      if (mounted) _showMessage(error.toString());
     } finally {
-      ref.invalidate(aiActionPlanProvider(plan.id));
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        ref.invalidate(aiActionPlanProvider(plan.id));
+        setState(() => _busy = false);
+      }
+    }
+    if (cancelled) await _settle(plan);
+  }
+
+  Future<void> _settle(AiActionPlan plan) async {
+    if (!mounted) return;
+    final settled = widget.onSettled;
+    if (settled == null) return;
+    try {
+      await settled(plan);
+    } catch (error) {
+      if (mounted) _showMessage(error.toString());
     }
   }
 
+  void _showMessage(String message) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
   Future<void> _undo(AiActionPlan plan) async {
+    if (ref.read(appLockControllerProvider).locked) {
+      _showMessage(l10nOf(context).aiActionPlanLocked);
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -494,6 +560,10 @@ class _AiActionPlanCardState extends ConsumerState<AiActionPlanCard> {
     AiActionPlan plan,
     AiTransactionOperation operation,
   ) async {
+    if (ref.read(appLockControllerProvider).locked) {
+      _showMessage(l10nOf(context).aiActionPlanLocked);
+      return;
+    }
     setState(() => _busy = true);
     try {
       await ref.read(aiActionPlanStoreProvider).removeOperation(

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../agent/agent_loop.dart';
+
 sealed class ChatProtocolResponse {
   const ChatProtocolResponse();
 }
@@ -24,6 +26,24 @@ class ChatProtocolException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Adapts the legacy text protocol into the unified [ModelStep] shape.
+///
+/// Native providers can construct [ModelStep] values directly; the loop only
+/// dispatches [ToolBatch] and [FinalAnswer] regardless of protocol.
+ModelStep parseChatModelStep(String raw) {
+  final response = parseChatProtocol(raw);
+  return switch (response) {
+    ChatToolRequestResponse(:final tool, :final arguments) => ToolBatch([
+        (
+          wireId: '',
+          name: tool,
+          arguments: arguments,
+        ),
+      ]),
+    ChatFinalResponse(:final text) => FinalAnswer(text),
+  };
 }
 
 ChatProtocolResponse parseChatProtocol(String raw) {
